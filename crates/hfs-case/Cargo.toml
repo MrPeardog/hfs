@@ -1,0 +1,18 @@
+[package]
+name = "hfs-case"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+sha2 = "0.10"
+flate2 = "1"
+serde_json = "1"
+rusqlite = { version = "0.40", features = ["bundled", "functions"] }
+hfs-image = { path = "../hfs-image" }
+hfs-volume = { path = "../hfs-volume" }
+hfs-fs = { path = "../hfs-fs" }
+hfs-analyze = { path = "../hfs-analyze" }
+hfs-process = { path = "../hfs-process" }
+hfs-carve = { path = "../hfs-carve" }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp"] }

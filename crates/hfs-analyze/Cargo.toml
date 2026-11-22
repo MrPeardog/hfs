@@ -1,0 +1,15 @@
+[package]
+name = "hfs-analyze"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+md-5 = "0.10"
+sha1 = "0.10"
+sha2 = "0.10"
+memmap2 = "0.9"
+flate2 = "1"
+aho-corasick = "1"
+regex = "1"
+encoding_rs = "0.8"

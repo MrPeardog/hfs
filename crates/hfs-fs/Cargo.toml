@@ -1,0 +1,9 @@
+[package]
+name = "hfs-fs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hfs-image = { path = "../hfs-image" }
+jiff = { version = "0.2.38", features = ["tzdb-bundle-always"] }

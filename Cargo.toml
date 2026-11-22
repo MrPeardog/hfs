@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["crates/hfs-image", "crates/hfs-volume", "crates/hfs-fs", "crates/hfs-analyze", "crates/hfs-carve", "crates/hfs-process", "crates/hfs-case", "crates/hfs-cli", "crates/hfs-py", "crates/hfs-gui"]
+# The Python extension is built with maturin, not as part of a plain `cargo build/test`.
+default-members = ["crates/hfs-image", "crates/hfs-volume", "crates/hfs-fs", "crates/hfs-analyze", "crates/hfs-carve", "crates/hfs-process", "crates/hfs-case", "crates/hfs-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"

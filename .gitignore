@@ -1,0 +1,14 @@
+target/
+_work/
+.venv/
+# build outputs and large downloads (rebuilt by installer\build.ps1)
+installer/Output/
+installer/cache/
+installer/stage/
+# screenshots and captures of other companies' commercial software (clean-room: keep out of the repo)
+reference/EnCase8/
+reference/ForensicExplorer/
+# scratch
+x.png
+*.hfscase
+*.hfsout/
