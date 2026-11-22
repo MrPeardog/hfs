@@ -176,11 +176,11 @@ pub struct FileRow {
     pub av_sig: Option<String>,
 }
 
-const FILE_COLUMNS: &str = "f.id,f.volume_id,f.record,f.name,f.path,f.is_dir,f.deleted,f.size,f.created,f.modified,f.accessed,f.mft_modified,\
+pub(crate) const FILE_COLUMNS: &str = "f.id,f.volume_id,f.record,f.name,f.path,f.is_dir,f.deleted,f.size,f.created,f.modified,f.accessed,f.mft_modified,\
      h.status,h.sig_type,h.md5,h.sha256,h.entropy,h.known,a.verdict,a.signature";
 const FILE_FROM: &str = "FROM files f LEFT JOIN hashes h ON h.file_id=f.id AND h.stream='' LEFT JOIN av_results a ON a.file_id=f.id AND a.stream=''";
 
-fn file_row(r: &[SqlValue]) -> FileRow {
+pub(crate) fn file_row(r: &[SqlValue]) -> FileRow {
     FileRow {
         id: int(&r[0]),
         volume_id: int(&r[1]),

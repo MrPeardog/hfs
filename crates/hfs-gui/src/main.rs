@@ -16,6 +16,7 @@ mod events_ui;
 mod columns;
 mod data;
 mod flagui;
+mod file_filters;
 mod fmt;
 mod gallery_ui;
 mod hashset_ui;

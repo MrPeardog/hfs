@@ -171,6 +171,8 @@ enum ListMode {
     Signature(String),
     /// Files people made or saved themselves (pictures, video, documents...), by extension, outside system folders.
     UserFiles,
+    /// One of the built-in filters of `file_filters` (by id), with counts in the Filter menu and the side pane.
+    Filter(String),
 }
 
 impl ListMode {
@@ -386,6 +388,8 @@ struct Open {
     children: HashMap<(i64, String), Vec<String>>,
     list: Vec<FileRow>,
     mode: ListMode,
+    /// Live counts for the built-in filters (Filter menu, side pane Filter tab).
+    filter_counts: crate::file_filters::Counts,
     show_deleted: bool,
     /// The ticked groups of data::USER_GROUPS and whether system, program and AppData folders are included.
     uf_groups: [bool; 6],
@@ -2169,6 +2173,7 @@ impl Open {
             children: HashMap::new(),
             list: Vec::new(),
             mode: ListMode::Folder,
+            filter_counts: Default::default(),
             show_deleted: true,
             uf_groups: [true, true, true, true, true, false],
             uf_system: false,
@@ -2286,6 +2291,7 @@ impl Open {
         self.j_for = None;
         self.c_for = None; // the carved tab reloads itself when it sees this
         self.e_for = None;
+        self.filter_counts.invalidate();
         self.hs.invalidate();
         self.kw.invalidate();
         self.art.invalidate();
@@ -2348,6 +2354,7 @@ impl Open {
             ListMode::Search(term) => data::search_names(&self.path, if self.all_volumes { None } else { Some(vol) }, term, self.show_deleted, SEARCH_LIMIT),
             ListMode::Signature(status) => data::by_signature_status(&self.path, if self.all_volumes { None } else { Some(vol) }, status, self.show_deleted, SEARCH_LIMIT),
             ListMode::UserFiles => data::user_files(&self.path, if self.all_volumes { None } else { Some(vol) }, &self.uf_groups, self.uf_system, self.show_deleted, SEARCH_LIMIT),
+            ListMode::Filter(id) => crate::file_filters::files(&self.path, if self.all_volumes { None } else { Some(vol) }, id, self.show_deleted, SEARCH_LIMIT),
         };
         match rows {
             Ok(rows) => self.list = rows,
@@ -2790,6 +2797,19 @@ impl Open {
                     self.mode = ListMode::UserFiles;
                     self.reload_list();
                 }
+                let mut pick: Option<String> = None;
+                ui.menu_button("Filter", |ui| {
+                    egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
+                        pick = self.filter_picker(ui);
+                    });
+                    if pick.is_some() {
+                        ui.close();
+                    }
+                });
+                if let Some(id) = pick {
+                    self.mode = ListMode::Filter(id);
+                    self.reload_list();
+                }
                 egui::ComboBox::from_id_salt("quickfilter").selected_text("Quick filter").show_ui(ui, |ui| {
                     for (label, pat) in QUICK_FILTERS {
                         if ui.selectable_label(false, *label).on_hover_text("Filters the Name column; the same text works typed into the column's filter box").clicked() {
@@ -2815,6 +2835,7 @@ impl Open {
                 ListMode::Folder => format!("/{}", self.folder),
                 ListMode::UserFiles => format!("User files: {} found{}", self.list.len(), if self.list.len() >= SEARCH_LIMIT { " (limit reached)" } else { "" }),
                 ListMode::Search(t) => format!("Search \"{t}\": {} found{}", self.list.len(), if self.list.len() >= SEARCH_LIMIT { " (limit reached)" } else { "" }),
+                ListMode::Filter(id) => format!("Filter: {}: {} found{}", crate::file_filters::label(id), self.list.len(), if self.list.len() >= SEARCH_LIMIT { " (limit reached)" } else { "" }),
                 ListMode::Signature(st) => format!(
                     "Signature analysis, {}: {} found{}",
                     SIG_VIEWS.iter().find(|v| v.1 == st).map_or(st.as_str(), |v| v.0),
@@ -3419,6 +3440,32 @@ impl Open {
         }
     }
 
+    /// The built-in filters, grouped, each with how many files it finds in the volume (or all volumes) being listed.
+    /// Returns the filter chosen. The numbers are read when this is first drawn and again after a job or a bookmark change.
+    fn filter_picker(&mut self, ui: &mut egui::Ui) -> Option<String> {
+        let vol = if self.all_volumes { None } else { self.vol };
+        self.filter_counts.ensure(&self.path, vol, self.show_deleted);
+        if !self.filter_counts.error.is_empty() {
+            ui.colored_label(egui::Color32::from_rgb(200, 80, 60), &self.filter_counts.error);
+        }
+        ui.label(RichText::new(if self.all_volumes { "Counts for all volumes" } else { "Counts for this volume" }).weak().small());
+        let mut pick = None;
+        let mut group = "";
+        for d in crate::file_filters::defs(0) {
+            if d.group != group {
+                group = d.group;
+                ui.add_space(4.0);
+                ui.label(RichText::new(group.to_uppercase()).strong().small());
+            }
+            let n = self.filter_counts.of(d.id);
+            let active = matches!(&self.mode, ListMode::Filter(id) if id == d.id);
+            if ui.add_enabled(n > 0 || active, egui::Button::selectable(active, format!("{} ({})", d.label, fmt::thousands(n as u64)))).on_hover_text(d.tip).clicked() {
+                pick = Some(d.id.to_string());
+            }
+        }
+        pick
+    }
+
     /// The side pane (lower right of the File System tab): facts and bookmarking for the item clicked in the list. The
     /// viewer may be locked on another file; this pane always follows the list.
     fn side_pane(&mut self, ui: &mut egui::Ui, busy: bool) {
@@ -3431,7 +3478,14 @@ impl Open {
         });
         ui.separator();
         if self.view.layout.pane_tab == "Filter" {
-            ui.label("Filters for the file list (by kind, signature result, deleted, bookmarked, with counts) are planned here; for now use the column funnels and the toolbar above the list.");
+            let mut pick: Option<String> = None;
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                pick = self.filter_picker(ui);
+            });
+            if let Some(id) = pick {
+                self.mode = ListMode::Filter(id);
+                self.reload_list();
+            }
             return;
         }
         if self.view.layout.pane_tab == "Inspector" {
@@ -3785,6 +3839,7 @@ impl Open {
         self.marked_carved = data::bookmarked_carved(&self.path);
         self.carved_table.invalidate();
         self.bookmarks_table.invalidate();
+        self.filter_counts.invalidate();
         if let Ok(c) = data::counts(&self.path) {
             self.counts.bookmarks = c.bookmarks;
         }
