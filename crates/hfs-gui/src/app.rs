@@ -388,6 +388,12 @@ struct Open {
     children: HashMap<(i64, String), Vec<String>>,
     list: Vec<FileRow>,
     mode: ListMode,
+    /// Folder mode lists everything below the selected folder, not just its direct children.
+    recursive: bool,
+    /// The bottom area (viewer + side pane) fills the whole File System tab.
+    pane_max: bool,
+    /// The bottom area lives in its own window.
+    pane_detached: bool,
     /// Live counts for the built-in filters (Filter menu, side pane Filter tab).
     filter_counts: crate::file_filters::Counts,
     show_deleted: bool,
@@ -2173,6 +2179,9 @@ impl Open {
             children: HashMap::new(),
             list: Vec::new(),
             mode: ListMode::Folder,
+            recursive: false,
+            pane_max: false,
+            pane_detached: false,
             filter_counts: Default::default(),
             show_deleted: true,
             uf_groups: [true, true, true, true, true, false],
@@ -2350,7 +2359,7 @@ impl Open {
             return;
         };
         let rows = match &self.mode {
-            ListMode::Folder => data::list_folder(&self.path, vol, &self.folder, self.show_deleted, false),
+            ListMode::Folder => data::list_folder(&self.path, vol, &self.folder, self.show_deleted, false, self.recursive, SEARCH_LIMIT),
             ListMode::Search(term) => data::search_names(&self.path, if self.all_volumes { None } else { Some(vol) }, term, self.show_deleted, SEARCH_LIMIT),
             ListMode::Signature(status) => data::by_signature_status(&self.path, if self.all_volumes { None } else { Some(vol) }, status, self.show_deleted, SEARCH_LIMIT),
             ListMode::UserFiles => data::user_files(&self.path, if self.all_volumes { None } else { Some(vol) }, &self.uf_groups, self.uf_system, self.show_deleted, SEARCH_LIMIT),
@@ -2488,7 +2497,7 @@ impl Open {
         if let Some(c) = self.children.get(&key) {
             return c.clone();
         }
-        let mut names: Vec<String> = data::list_folder(&self.path, vol, folder, self.show_deleted, true).map(|r| r.into_iter().map(|f| f.name).collect()).unwrap_or_default();
+        let mut names: Vec<String> = data::list_folder(&self.path, vol, folder, self.show_deleted, true, false, 0).map(|r| r.into_iter().map(|f| f.name).collect()).unwrap_or_default();
         if folder.is_empty() && data::has_orphans(&self.path, vol) {
             names.push("<orphan>".into());
         }
@@ -2699,6 +2708,14 @@ impl Open {
     // ---- File system ----
 
     fn files_tab(&mut self, ui: &mut egui::Ui, reader: &Reader, busy: bool) {
+        if self.pane_detached {
+            self.pane_max = false;
+        }
+        if self.pane_max {
+            // The viewer and side pane take the whole tab; Restore (in the viewer's tab row) goes back.
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.bottom_inner(ui, reader, busy));
+            return;
+        }
         let tree = egui::Panel::left("tree").resizable(true).default_size(self.view.layout.tree).size_range(160.0..=600.0).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let mut chosen = None;
@@ -2728,7 +2745,20 @@ impl Open {
         // Leave the file list at least ~240 px: the viewer may take most of the rest, never all of it.
         let room = ui.available_height();
         let most = (room - 240.0).clamp(80.0, 700.0);
-        let bottom = egui::Panel::bottom("detail").resizable(true).default_size(self.view.layout.detail.min(most)).size_range(80.0_f32.min(most)..=most).show(ui, |ui| self.bottom_area(ui, reader, busy));
+        let bottom = if self.pane_detached {
+            let bar = egui::Panel::bottom("detail_away").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("The viewer and side pane are in their own window.").weak());
+                    if ui.button("Bring back").clicked() {
+                        self.pane_detached = false;
+                    }
+                });
+            });
+            self.separate_window(ui.ctx(), reader, busy);
+            bar
+        } else {
+            egui::Panel::bottom("detail").resizable(true).default_size(self.view.layout.detail.min(most)).size_range(80.0_f32.min(most)..=most).show(ui, |ui| self.bottom_inner(ui, reader, busy))
+        };
         // The footer under the list: how many rows pass the filters, how many are highlighted or checked, and the path.
         let foot = footer_stats(&self.list, &self.files_table.visible, &self.multi, &self.marked_files);
         let foot_path = self.selected.as_ref().map(|f| format!("/{}", f.path)).unwrap_or_default();
@@ -2744,7 +2774,9 @@ impl Open {
         });
         // Remember the panel sizes once a drag is over.
         self.view.layout.tree = tree.response.rect.width();
-        self.view.layout.detail = bottom.response.rect.height();
+        if !self.pane_detached {
+            self.view.layout.detail = bottom.response.rect.height();
+        }
         if self.view.layout != self.view.saved_layout && !ui.input(|i| i.pointer.any_down()) {
             crate::prefs::save_layout(&self.view.layout);
             self.view.saved_layout = self.view.layout.clone();
@@ -2822,6 +2854,9 @@ impl Open {
                     self.mode = ListMode::Folder;
                     self.reload_list();
                 }
+                if ui.checkbox(&mut self.recursive, "include subfolders").on_hover_text("List every file below the selected folder, all levels deep, with the Path column (limited to 20,000 rows)").changed() {
+                    self.reload_list();
+                }
                 if ui.checkbox(&mut self.show_deleted, "show deleted").changed() {
                     self.children.clear();
                     self.reload_list();
@@ -2832,6 +2867,7 @@ impl Open {
                 }
             });
             let heading = match &self.mode {
+                ListMode::Folder if self.recursive => format!("/{} and all subfolders{}", self.folder, if self.list.len() >= SEARCH_LIMIT { " (limit reached)" } else { "" }),
                 ListMode::Folder => format!("/{}", self.folder),
                 ListMode::UserFiles => format!("User files: {} found{}", self.list.len(), if self.list.len() >= SEARCH_LIMIT { " (limit reached)" } else { "" }),
                 ListMode::Search(t) => format!("Search \"{t}\": {} found{}", self.list.len(), if self.list.len() >= SEARCH_LIMIT { " (limit reached)" } else { "" }),
@@ -2923,7 +2959,7 @@ impl Open {
     }
 
     fn file_table(&mut self, ui: &mut egui::Ui) {
-        let searching = self.mode.is_flat();
+        let searching = self.mode.is_flat() || self.recursive;
         let mut clicked: Option<usize> = None;
         let mut opened: Option<usize> = None;
         let mut send_to: Option<(String, Vec<String>, bool)> = None;
@@ -2990,7 +3026,7 @@ impl Open {
         // The Path column belongs to search results only.
         view.inactive = if searching { None } else { Some(8) };
         let shown_cols = view.shown();
-        view.fixed_titles(&["Name", "Size", "Modified", "Created", "Accessed", "Signature", "Type", "MD5", "Path (search results)"]);
+        view.fixed_titles(&["Name", "Size", "Modified", "Created", "Accessed", "Signature", "Type", "MD5", "Path (search / subfolders)"]);
         let table = TableBuilder::new(ui)
             .striped(true)
             .resizable(true)
@@ -3217,7 +3253,21 @@ impl Open {
     }
 
     /// The bottom area of the File System tab: the viewer (left, about three quarters) and the side pane (right).
-    fn bottom_area(&mut self, ui: &mut egui::Ui, reader: &Reader, busy: bool) {
+    fn separate_window(&mut self, ctx: &egui::Context, reader: &Reader, busy: bool) {
+        let builder = egui::ViewportBuilder::default().with_title("HFS - Viewer and side pane").with_inner_size([980.0, 640.0]).with_min_inner_size([420.0, 260.0]);
+        let mut want_close = false;
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("hfs_separate_pane"), builder, |root, _class| {
+            if root.ctx().input(|i| i.viewport().close_requested()) {
+                want_close = true;
+            }
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(root, |ui| self.bottom_inner(ui, reader, busy));
+        });
+        if want_close {
+            self.pane_detached = false;
+        }
+    }
+
+    fn bottom_inner(&mut self, ui: &mut egui::Ui, reader: &Reader, busy: bool) {
         if self.view.layout.pane_open {
             let side = egui::Panel::right("actions").resizable(true).default_size(self.view.layout.actions).size_range(200.0..=700.0).show(ui, |ui| self.side_pane(ui, busy));
             self.view.layout.actions = side.response.rect.width();
@@ -3255,6 +3305,16 @@ impl Open {
             let open = self.view.layout.pane_open;
             if ui.add(egui::Button::selectable(open, "Side pane")).on_hover_text("Show or hide the pane on the right (Details, Bookmark, Filter)").clicked() {
                 self.view.layout.pane_open = !open;
+            }
+            if !self.pane_detached {
+                let (label, tip) = if self.pane_max { ("Restore", "Give the file list its room back") } else { ("Maximize", "Let the viewer and side pane fill the whole tab (the file list is hidden until you click Restore)") };
+                if ui.button(label).on_hover_text(tip).clicked() {
+                    self.pane_max = !self.pane_max;
+                }
+            }
+            let (dlabel, dtip) = if self.pane_detached { ("Bring back", "Put the viewer and side pane back into the main window") } else { ("Separate", "Move the viewer and side pane into their own window (drag it to another screen)") };
+            if ui.button(dlabel).on_hover_text(dtip).clicked() {
+                self.pane_detached = !self.pane_detached;
             }
             if self.selected.as_ref().is_some_and(|s| !s.is_dir && crate::thumbs_ui::is_cache_name(&s.name)) {
                 if ui.selectable_label(self.view.detail == Detail::Thumbs, "Thumbnails").on_hover_text("The pictures inside this Windows thumbnail file").clicked() {

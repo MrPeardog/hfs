@@ -207,19 +207,28 @@ pub(crate) fn file_row(r: &[SqlValue]) -> FileRow {
 
 /// What a folder holds, found by path. `folder` has no trailing slash; the volume root is `""`.
 /// (Paths, not parent record numbers, because a deleted file's parent record may have been reused.)
-pub fn list_folder(case: &Path, volume_id: i64, folder: &str, show_deleted: bool, dirs_only: bool) -> Result<Vec<FileRow>> {
+pub fn list_folder(case: &Path, volume_id: i64, folder: &str, show_deleted: bool, dirs_only: bool, recursive: bool, limit: usize) -> Result<Vec<FileRow>> {
     let mut sql = format!("SELECT {FILE_COLUMNS} {FILE_FROM} WHERE f.volume_id=?1");
     let mut params = vec![SqlValue::Integer(volume_id)];
     if folder.is_empty() {
-        sql.push_str(" AND instr(f.path,'/')=0");
+        // Recursive from the root is the whole volume.
+        if !recursive {
+            sql.push_str(" AND instr(f.path,'/')=0");
+        }
     } else {
         let prefix = format!("{folder}/");
         // Everything below the folder sorts between "folder/" and "folder0" ('0' follows '/').
         let upper = format!("{folder}0");
-        sql.push_str(" AND f.path >= ?2 COLLATE NOCASE AND f.path < ?3 COLLATE NOCASE AND instr(substr(f.path,?4+1),'/')=0");
-        params.push(SqlValue::Text(prefix.clone()));
-        params.push(SqlValue::Text(upper));
-        params.push(SqlValue::Integer(prefix.chars().count() as i64));
+        if recursive {
+            sql.push_str(" AND f.path >= ?2 COLLATE NOCASE AND f.path < ?3 COLLATE NOCASE");
+            params.push(SqlValue::Text(prefix));
+            params.push(SqlValue::Text(upper));
+        } else {
+            sql.push_str(" AND f.path >= ?2 COLLATE NOCASE AND f.path < ?3 COLLATE NOCASE AND instr(substr(f.path,?4+1),'/')=0");
+            params.push(SqlValue::Text(prefix.clone()));
+            params.push(SqlValue::Text(upper));
+            params.push(SqlValue::Integer(prefix.chars().count() as i64));
+        }
     }
     // The root directory lists itself on NTFS; it is the tree's root, not an item in it.
     sql.push_str(" AND f.record <> f.parent");
@@ -229,7 +238,10 @@ pub fn list_folder(case: &Path, volume_id: i64, folder: &str, show_deleted: bool
     if dirs_only {
         sql.push_str(" AND f.is_dir=1");
     }
-    sql.push_str(" ORDER BY f.name COLLATE NOCASE");
+    sql.push_str(if recursive { " ORDER BY f.path COLLATE NOCASE" } else { " ORDER BY f.name COLLATE NOCASE" });
+    if recursive {
+        sql.push_str(&format!(" LIMIT {limit}"));
+    }
     Ok(run(case, &sql, &params)?.iter().map(|r| file_row(r)).collect())
 }
 
