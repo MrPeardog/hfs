@@ -77,8 +77,21 @@ fn newest_modified(case: &Path, volume: Option<i64>) -> i64 {
     data::run(case, sql, &params).ok().and_then(|r| r.first().map(|r| data::int(&r[0]))).unwrap_or(0)
 }
 
+/// Narrow a query to one folder and everything below it (`scope` is the folder's path; empty means the whole volume).
+/// Needs the volume as `?1`; the folder bounds are added as the next two parameters.
+fn add_scope(sql: &mut String, params: &mut Vec<SqlValue>, scope: &str) {
+    if scope.is_empty() || params.is_empty() {
+        return;
+    }
+    // Everything below the folder sorts between "folder/" and "folder0" ('0' follows '/').
+    sql.push_str(&format!(" AND f.path >= ?{} COLLATE NOCASE AND f.path < ?{} COLLATE NOCASE", params.len() + 1, params.len() + 2));
+    params.push(SqlValue::Text(format!("{scope}/")));
+    params.push(SqlValue::Text(format!("{scope}0")));
+}
+
 /// The number of files each filter finds in one volume (or all), as (id, count), in the order of `defs`.
-pub fn counts(case: &Path, volume: Option<i64>, show_deleted: bool) -> Result<Vec<(&'static str, i64)>> {
+/// `scope` limits it to one folder and its subfolders (empty: the whole volume; ignored for all volumes).
+pub fn counts(case: &Path, volume: Option<i64>, scope: &str, show_deleted: bool) -> Result<Vec<(&'static str, i64)>> {
     let defs = defs(newest_modified(case, volume));
     let sums: Vec<String> = defs.iter().map(|d| format!("COALESCE(SUM(CASE WHEN ({}){} THEN 1 ELSE 0 END),0)", d.cond, if d.deleted_ok || show_deleted { "" } else { " AND f.deleted=0" })).collect();
     let mut sql = format!("SELECT {} {FROM} WHERE f.is_dir=0", sums.join(", "));
@@ -87,13 +100,14 @@ pub fn counts(case: &Path, volume: Option<i64>, show_deleted: bool) -> Result<Ve
         params.push(SqlValue::Integer(v));
         sql.push_str(" AND f.volume_id=?1");
     }
+    add_scope(&mut sql, &mut params, scope);
     let rows = data::run(case, &sql, &params)?;
     let row = rows.first().ok_or_else(|| "no counts".to_string())?;
     Ok(defs.iter().enumerate().map(|(i, d)| (d.id, data::int(&row[i]))).collect())
 }
 
 /// The files one filter finds, by path, in one volume (or all).
-pub fn files(case: &Path, volume: Option<i64>, id: &str, show_deleted: bool, limit: usize) -> Result<Vec<FileRow>> {
+pub fn files(case: &Path, volume: Option<i64>, scope: &str, id: &str, show_deleted: bool, limit: usize) -> Result<Vec<FileRow>> {
     let defs = defs(newest_modified(case, volume));
     let d = defs.iter().find(|d| d.id == id).ok_or_else(|| format!("unknown filter {id}"))?;
     let mut sql = format!("SELECT {} {FROM} WHERE f.is_dir=0 AND ({})", data::FILE_COLUMNS, d.cond);
@@ -102,6 +116,7 @@ pub fn files(case: &Path, volume: Option<i64>, id: &str, show_deleted: bool, lim
         params.push(SqlValue::Integer(v));
         sql.push_str(" AND f.volume_id=?1");
     }
+    add_scope(&mut sql, &mut params, scope);
     if !d.deleted_ok && !show_deleted {
         sql.push_str(" AND f.deleted=0");
     }
@@ -117,7 +132,7 @@ pub fn label(id: &str) -> String {
 /// The cached counts for the picker, valid for one volume choice and "show deleted" setting.
 #[derive(Default)]
 pub struct Counts {
-    key: Option<(Option<i64>, bool)>,
+    key: Option<(Option<i64>, String, bool)>,
     pub values: Vec<(&'static str, i64)>,
     pub error: String,
 }
@@ -129,11 +144,11 @@ impl Counts {
     }
 
     /// Read the counts when the choice changed or they were forgotten.
-    pub fn ensure(&mut self, case: &Path, volume: Option<i64>, show_deleted: bool) {
-        if self.key == Some((volume, show_deleted)) {
+    pub fn ensure(&mut self, case: &Path, volume: Option<i64>, scope: &str, show_deleted: bool) {
+        if self.key.as_ref().is_some_and(|k| k.0 == volume && k.1 == scope && k.2 == show_deleted) {
             return;
         }
-        match counts(case, volume, show_deleted) {
+        match counts(case, volume, scope, show_deleted) {
             Ok(v) => {
                 self.values = v;
                 self.error.clear();
@@ -143,7 +158,7 @@ impl Counts {
                 self.error = e;
             }
         }
-        self.key = Some((volume, show_deleted));
+        self.key = Some((volume, scope.to_string(), show_deleted));
     }
 
     pub fn of(&self, id: &str) -> i64 {
@@ -195,7 +210,7 @@ mod tests {
     #[test]
     fn each_filter_counts_and_lists_the_same_files_as_its_condition_by_hand() {
         let p = case();
-        let c = counts(&p, Some(1), false).unwrap();
+        let c = counts(&p, Some(1), "", false).unwrap();
         // The deleted file is hidden by "show deleted" off except in the Deleted filter itself.
         assert_eq!(n(&c, "deleted"), 1);
         assert_eq!(n(&c, "documents"), 1, "x.txt only: the deleted .docx is hidden");
@@ -217,17 +232,33 @@ mod tests {
         assert_eq!(n(&c, "mod-365"), 2);
         assert_eq!(n(&c, "high-entropy"), 1);
         // With deleted files shown, the document appears.
-        let c2 = counts(&p, Some(1), true).unwrap();
+        let c2 = counts(&p, Some(1), "", true).unwrap();
         assert_eq!(n(&c2, "documents"), 2);
         assert_eq!(n(&c2, "mod-365"), 3, "the deleted file is 40 days old");
         assert_eq!(n(&c2, "mod-30"), 2);
         // Every count matches the list it opens.
         for d in defs(0) {
-            let listed = files(&p, Some(1), d.id, false, 1000).unwrap().len() as i64;
+            let listed = files(&p, Some(1), "", d.id, false, 1000).unwrap().len() as i64;
             assert_eq!(listed, n(&c, d.id), "{}", d.id);
         }
-        assert_eq!(paths(files(&p, Some(1), "duplicates", false, 10).unwrap()), vec!["Users/a.jpg", "Users/copy.jpg"]);
-        assert_eq!(paths(files(&p, None, "deleted", false, 10).unwrap()), vec!["Users/gone.docx"]);
+        assert_eq!(paths(files(&p, Some(1), "", "duplicates", false, 10).unwrap()), vec!["Users/a.jpg", "Users/copy.jpg"]);
+        assert_eq!(paths(files(&p, None, "", "deleted", false, 10).unwrap()), vec!["Users/gone.docx"]);
+    }
+
+    #[test]
+    fn a_folder_scope_keeps_only_files_below_that_folder() {
+        let p = case();
+        let c = counts(&p, Some(1), "Users", false).unwrap();
+        assert_eq!(n(&c, "photos"), 2);
+        assert_eq!(n(&c, "recycle"), 0, "the Recycle Bin is outside Users");
+        assert_eq!(n(&c, "size-large"), 0);
+        let c = counts(&p, Some(1), "$Recycle.Bin", false).unwrap();
+        assert_eq!(n(&c, "recycle"), 1);
+        assert_eq!(n(&c, "photos"), 0);
+        assert_eq!(paths(files(&p, Some(1), "Users", "photos", false, 10).unwrap()), vec!["Users/a.jpg", "Users/copy.jpg"]);
+        assert!(files(&p, Some(1), "Nothing", "photos", false, 10).unwrap().is_empty());
+        // All volumes ignores the scope.
+        assert_eq!(files(&p, None, "Nothing", "photos", false, 10).unwrap().len(), 2);
     }
 
     #[test]

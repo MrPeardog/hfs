@@ -58,7 +58,13 @@ tools are ready. The tools need the .NET runtime.
  - Open with: opens a copy in Registry Explorer, JumpList
    Explorer, MFT Explorer or ShellBags Explorer.
 
-WHAT IS NEW IN BETA 24 (since beta 23)
+WHAT IS NEW IN BETA 25 (since beta 24)
+- Filters (Filter menu and the side pane Filter tab) now look only in the selected folder and its
+  subfolders, and the counts follow the folder you click. Tick "whole volume" to filter the whole
+  volume as before. At [root], or with "all volumes", they cover everything.
+- The list heading names the folder, for example "Filter: Pictures in /Users/Bob".
+
+WHAT WAS NEW IN BETA 24 (since beta 23)
 - File System: new "include subfolders" checkbox above the file list. With it on, the selected
   folder lists every file below it, all levels deep, with the Path column (up to 20,000 rows).
 - File System: the viewer's tab row has Maximize (viewer and side pane fill the whole tab; click

@@ -390,6 +390,8 @@ struct Open {
     mode: ListMode,
     /// Folder mode lists everything below the selected folder, not just its direct children.
     recursive: bool,
+    /// Filters look in the whole volume, not just the selected folder and below.
+    filter_whole: bool,
     /// The bottom area (viewer + side pane) fills the whole File System tab.
     pane_max: bool,
     /// The bottom area lives in its own window.
@@ -2180,6 +2182,7 @@ impl Open {
             list: Vec::new(),
             mode: ListMode::Folder,
             recursive: false,
+            filter_whole: false,
             pane_max: false,
             pane_detached: false,
             filter_counts: Default::default(),
@@ -2353,6 +2356,11 @@ impl Open {
         format!("{ev}: {}", v.title())
     }
 
+    /// The folder the filters look in (empty: the whole volume).
+    fn filter_scope(&self) -> String {
+        if self.filter_whole || self.all_volumes { String::new() } else { self.folder.clone() }
+    }
+
     fn reload_list(&mut self) {
         let Some(vol) = self.vol else {
             self.list.clear();
@@ -2363,7 +2371,7 @@ impl Open {
             ListMode::Search(term) => data::search_names(&self.path, if self.all_volumes { None } else { Some(vol) }, term, self.show_deleted, SEARCH_LIMIT),
             ListMode::Signature(status) => data::by_signature_status(&self.path, if self.all_volumes { None } else { Some(vol) }, status, self.show_deleted, SEARCH_LIMIT),
             ListMode::UserFiles => data::user_files(&self.path, if self.all_volumes { None } else { Some(vol) }, &self.uf_groups, self.uf_system, self.show_deleted, SEARCH_LIMIT),
-            ListMode::Filter(id) => crate::file_filters::files(&self.path, if self.all_volumes { None } else { Some(vol) }, id, self.show_deleted, SEARCH_LIMIT),
+            ListMode::Filter(id) => crate::file_filters::files(&self.path, if self.all_volumes { None } else { Some(vol) }, &self.filter_scope(), id, self.show_deleted, SEARCH_LIMIT),
         };
         match rows {
             Ok(rows) => self.list = rows,
@@ -2871,7 +2879,7 @@ impl Open {
                 ListMode::Folder => format!("/{}", self.folder),
                 ListMode::UserFiles => format!("User files: {} found{}", self.list.len(), if self.list.len() >= SEARCH_LIMIT { " (limit reached)" } else { "" }),
                 ListMode::Search(t) => format!("Search \"{t}\": {} found{}", self.list.len(), if self.list.len() >= SEARCH_LIMIT { " (limit reached)" } else { "" }),
-                ListMode::Filter(id) => format!("Filter: {}: {} found{}", crate::file_filters::label(id), self.list.len(), if self.list.len() >= SEARCH_LIMIT { " (limit reached)" } else { "" }),
+                ListMode::Filter(id) => format!("Filter: {}{}: {} found{}", crate::file_filters::label(id), if self.filter_scope().is_empty() { String::new() } else { format!(" in /{}", self.folder) }, self.list.len(), if self.list.len() >= SEARCH_LIMIT { " (limit reached)" } else { "" }),
                 ListMode::Signature(st) => format!(
                     "Signature analysis, {}: {} found{}",
                     SIG_VIEWS.iter().find(|v| v.1 == st).map_or(st.as_str(), |v| v.0),
@@ -3504,11 +3512,22 @@ impl Open {
     /// Returns the filter chosen. The numbers are read when this is first drawn and again after a job or a bookmark change.
     fn filter_picker(&mut self, ui: &mut egui::Ui) -> Option<String> {
         let vol = if self.all_volumes { None } else { self.vol };
-        self.filter_counts.ensure(&self.path, vol, self.show_deleted);
+        let scope = self.filter_scope();
+        self.filter_counts.ensure(&self.path, vol, &scope, self.show_deleted);
         if !self.filter_counts.error.is_empty() {
             ui.colored_label(egui::Color32::from_rgb(200, 80, 60), &self.filter_counts.error);
         }
-        ui.label(RichText::new(if self.all_volumes { "Counts for all volumes" } else { "Counts for this volume" }).weak().small());
+        if !self.all_volumes {
+            let here = if self.folder.is_empty() { "[root]".to_string() } else { format!("/{}", self.folder) };
+            if ui.checkbox(&mut self.filter_whole, "whole volume").on_hover_text("Off: filters look only in the selected folder and its subfolders. On: they look in the whole volume.").changed() {
+                if matches!(self.mode, ListMode::Filter(_)) {
+                    self.reload_list();
+                }
+            }
+            ui.label(RichText::new(if self.filter_whole { "Counts for this volume".to_string() } else { format!("Counts for {here} and below") }).weak().small());
+        } else {
+            ui.label(RichText::new("Counts for all volumes").weak().small());
+        }
         let mut pick = None;
         let mut group = "";
         for d in crate::file_filters::defs(0) {
