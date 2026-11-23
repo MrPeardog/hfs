@@ -390,6 +390,8 @@ struct Open {
     mode: ListMode,
     /// Folder mode lists everything below the selected folder, not just its direct children.
     recursive: bool,
+    /// With subfolders included: leave the folder entries out and list only files.
+    recursive_files_only: bool,
     /// Filters look in the whole volume, not just the selected folder and below.
     filter_whole: bool,
     /// The bottom area (viewer + side pane) fills the whole File System tab.
@@ -2182,6 +2184,7 @@ impl Open {
             list: Vec::new(),
             mode: ListMode::Folder,
             recursive: false,
+            recursive_files_only: true,
             filter_whole: false,
             pane_max: false,
             pane_detached: false,
@@ -2367,7 +2370,7 @@ impl Open {
             return;
         };
         let rows = match &self.mode {
-            ListMode::Folder => data::list_folder(&self.path, vol, &self.folder, self.show_deleted, false, self.recursive, SEARCH_LIMIT),
+            ListMode::Folder => data::list_folder(&self.path, vol, &self.folder, self.show_deleted, false, self.recursive, self.recursive_files_only, SEARCH_LIMIT),
             ListMode::Search(term) => data::search_names(&self.path, if self.all_volumes { None } else { Some(vol) }, term, self.show_deleted, SEARCH_LIMIT),
             ListMode::Signature(status) => data::by_signature_status(&self.path, if self.all_volumes { None } else { Some(vol) }, status, self.show_deleted, SEARCH_LIMIT),
             ListMode::UserFiles => data::user_files(&self.path, if self.all_volumes { None } else { Some(vol) }, &self.uf_groups, self.uf_system, self.show_deleted, SEARCH_LIMIT),
@@ -2505,7 +2508,7 @@ impl Open {
         if let Some(c) = self.children.get(&key) {
             return c.clone();
         }
-        let mut names: Vec<String> = data::list_folder(&self.path, vol, folder, self.show_deleted, true, false, 0).map(|r| r.into_iter().map(|f| f.name).collect()).unwrap_or_default();
+        let mut names: Vec<String> = data::list_folder(&self.path, vol, folder, self.show_deleted, true, false, false, 0).map(|r| r.into_iter().map(|f| f.name).collect()).unwrap_or_default();
         if folder.is_empty() && data::has_orphans(&self.path, vol) {
             names.push("<orphan>".into());
         }
@@ -2885,6 +2888,9 @@ impl Open {
                 ui.separator();
                 ui.checkbox(&mut self.all_volumes, "all volumes");
                 if ui.checkbox(&mut self.recursive, "include subfolders").on_hover_text("List every file below the selected folder, all levels deep, with the Path column (limited to 20,000 rows)").changed() {
+                    self.reload_list();
+                }
+                if self.recursive && ui.checkbox(&mut self.recursive_files_only, "files only").on_hover_text("With subfolders included: list only files, not the folder entries").changed() {
                     self.reload_list();
                 }
                 if ui.checkbox(&mut self.show_deleted, "show deleted").changed() {

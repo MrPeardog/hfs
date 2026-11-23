@@ -58,7 +58,12 @@ tools are ready. The tools need the .NET runtime.
  - Open with: opens a copy in Registry Explorer, JumpList
    Explorer, MFT Explorer or ShellBags Explorer.
 
-WHAT IS NEW IN BETA 26 (since beta 25)
+WHAT IS NEW IN BETA 27 (since beta 26)
+- File System: new "files only" checkbox (beside "include subfolders", on by default). With
+  subfolders included, only files are listed, not the folder entries. Untick it to see the
+  folders too.
+
+WHAT WAS NEW IN BETA 26 (since beta 25)
 - File System: "all volumes", "include subfolders" and "show deleted" moved to the heading line
   under the toolbar, so "show deleted" is no longer cut off in a narrow window. The toolbar now
   wraps onto a second line when the window is too narrow for all its buttons.

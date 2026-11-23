@@ -207,7 +207,7 @@ pub(crate) fn file_row(r: &[SqlValue]) -> FileRow {
 
 /// What a folder holds, found by path. `folder` has no trailing slash; the volume root is `""`.
 /// (Paths, not parent record numbers, because a deleted file's parent record may have been reused.)
-pub fn list_folder(case: &Path, volume_id: i64, folder: &str, show_deleted: bool, dirs_only: bool, recursive: bool, limit: usize) -> Result<Vec<FileRow>> {
+pub fn list_folder(case: &Path, volume_id: i64, folder: &str, show_deleted: bool, dirs_only: bool, recursive: bool, files_only: bool, limit: usize) -> Result<Vec<FileRow>> {
     let mut sql = format!("SELECT {FILE_COLUMNS} {FILE_FROM} WHERE f.volume_id=?1");
     let mut params = vec![SqlValue::Integer(volume_id)];
     if folder.is_empty() {
@@ -237,6 +237,8 @@ pub fn list_folder(case: &Path, volume_id: i64, folder: &str, show_deleted: bool
     }
     if dirs_only {
         sql.push_str(" AND f.is_dir=1");
+    } else if recursive && files_only {
+        sql.push_str(" AND f.is_dir=0");
     }
     sql.push_str(if recursive { " ORDER BY f.path COLLATE NOCASE" } else { " ORDER BY f.name COLLATE NOCASE" });
     if recursive {
