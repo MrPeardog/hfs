@@ -58,7 +58,16 @@ tools are ready. The tools need the .NET runtime.
  - Open with: opens a copy in Registry Explorer, JumpList
    Explorer, MFT Explorer or ShellBags Explorer.
 
-WHAT IS NEW IN BETA 23 (since beta 22)
+WHAT IS NEW IN BETA 24 (since beta 23)
+- File System: new "include subfolders" checkbox above the file list. With it on, the selected
+  folder lists every file below it, all levels deep, with the Path column (up to 20,000 rows).
+- File System: the viewer's tab row has Maximize (viewer and side pane fill the whole tab; click
+  Restore to go back) and Separate (viewer and side pane move into their own window, which can be
+  dragged to another screen; Bring back or closing that window returns them).
+- Filter menu and side pane Filter tab: built-in filters with file counts.
+- The title bar now shows the right beta number (it said beta 16 in betas 17-23).
+
+WHAT WAS NEW IN BETA 23 (since beta 22)
 - "What is ...?" now covers every artifact category HFS writes (registry, web, files, events,
   email, keyword hits, carved files), every Eric Zimmerman tool it runs, and every sheet the
   triage run writes (logons, failed logons, account changes, Remote Desktop, services,
