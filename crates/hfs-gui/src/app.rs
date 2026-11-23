@@ -2791,7 +2791,7 @@ impl Open {
         }
 
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let mut run_search = false;
                 let resp = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("search file names").desired_width(260.0));
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -2800,7 +2800,6 @@ impl Open {
                 if ui.button("Search").clicked() {
                     run_search = true;
                 }
-                ui.checkbox(&mut self.all_volumes, "all volumes");
                 if ui.add_enabled(!busy && self.current_volume().is_some(), egui::Button::new("File signature analysis")).on_hover_text("Reads every file of this volume (a hash and signature scan), then flags each file whose content does not fit its extension: RED for a program or one known kind of file under another kind's extension, YELLOW for the rest. Flags you set yourself are kept. Use the Signature analysis list to see the files.").clicked() {
                     self.sig_request = true;
                 }
@@ -2862,13 +2861,6 @@ impl Open {
                     self.mode = ListMode::Folder;
                     self.reload_list();
                 }
-                if ui.checkbox(&mut self.recursive, "include subfolders").on_hover_text("List every file below the selected folder, all levels deep, with the Path column (limited to 20,000 rows)").changed() {
-                    self.reload_list();
-                }
-                if ui.checkbox(&mut self.show_deleted, "show deleted").changed() {
-                    self.children.clear();
-                    self.reload_list();
-                }
                 if run_search && !self.search.trim().is_empty() {
                     self.mode = ListMode::Search(self.search.trim().to_string());
                     self.reload_list();
@@ -2888,7 +2880,18 @@ impl Open {
                 ),
             };
             let zone_note = if self.all_volumes && self.mode.is_flat() { "each volume's own time zone".to_string() } else { self.zone_of(self.vol).name().to_string() };
-            ui.label(RichText::new(format!("{heading}    ({} items)    times in {zone_note}", fmt::thousands(self.list.len() as u64))).weak());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(format!("{heading}    ({} items)    times in {zone_note}", fmt::thousands(self.list.len() as u64))).weak());
+                ui.separator();
+                ui.checkbox(&mut self.all_volumes, "all volumes");
+                if ui.checkbox(&mut self.recursive, "include subfolders").on_hover_text("List every file below the selected folder, all levels deep, with the Path column (limited to 20,000 rows)").changed() {
+                    self.reload_list();
+                }
+                if ui.checkbox(&mut self.show_deleted, "show deleted").changed() {
+                    self.children.clear();
+                    self.reload_list();
+                }
+            });
             ui.separator();
             self.file_table(ui);
         });

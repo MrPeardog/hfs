@@ -58,7 +58,12 @@ tools are ready. The tools need the .NET runtime.
  - Open with: opens a copy in Registry Explorer, JumpList
    Explorer, MFT Explorer or ShellBags Explorer.
 
-WHAT IS NEW IN BETA 25 (since beta 24)
+WHAT IS NEW IN BETA 26 (since beta 25)
+- File System: "all volumes", "include subfolders" and "show deleted" moved to the heading line
+  under the toolbar, so "show deleted" is no longer cut off in a narrow window. The toolbar now
+  wraps onto a second line when the window is too narrow for all its buttons.
+
+WHAT WAS NEW IN BETA 25 (since beta 24)
 - Filters (Filter menu and the side pane Filter tab) now look only in the selected folder and its
   subfolders, and the counts follow the folder you click. Tick "whole volume" to filter the whole
   volume as before. At [root], or with "all volumes", they cover everything.
