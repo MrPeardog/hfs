@@ -1,6 +1,6 @@
 HFS - Hurst Forensic Suite   BETA 23 (version 0.1.0)
 =====================================================
-
+(** PLEASE VALIDATE EVERYTHING **)
 Thank you for testing. This is a working beta, not a finished product. It is a
 clean-room forensic tool in the style of the commercial forensic suites; it is
 meant to be used on COPIES of evidence images, in a test lab, while we collect
