@@ -58,7 +58,23 @@ tools are ready. The tools need the .NET runtime.
  - Open with: opens a copy in Registry Explorer, JumpList
    Explorer, MFT Explorer or ShellBags Explorer.
 
-WHAT IS NEW IN BETA 27 (since beta 26)
+WHAT IS NEW IN BETA 29 (since beta 28)
+- Gallery: the "Carved pictures" tick box is now a button, "Add carved pictures (N)", showing how many
+  carved pictures the case has (greyed out with a hint when there are none: run Process > Carve first).
+  Click it to add them to the Gallery, click again ("... - remove") to take them out.
+- Gallery: carved pictures are easy to tell apart: a purple frame, a CARVED badge on the thumbnail,
+  purple name text, and a note in the preview panel saying it was recovered from the raw data of the
+  volume (no name, folder or dates).
+
+WHAT WAS NEW IN BETA 28 (since beta 27)
+- File System: long lists are now in pages of 20,000 rows. When a list has more (include subfolders,
+  search, filters, user files, signature lists), the heading shows "rows 1-20,000 of 143,512" and
+  page buttons (first, previous, "page 1 of 8", next, last). Nothing is cut off any more.
+- File System: new "Export list..." button on the heading line. It saves EVERY row of the list
+  (all pages, not just the 20,000 shown) to a CSV file, in the background, with progress shown.
+  Times are in UTC; column filters on the screen are not applied.
+
+WHAT WAS NEW IN BETA 27 (since beta 26)
 - File System: new "files only" checkbox (beside "include subfolders", on by default). With
   subfolders included, only files are listed, not the folder entries. Untick it to see the
   folders too.

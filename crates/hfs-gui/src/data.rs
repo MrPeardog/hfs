@@ -180,6 +180,27 @@ pub(crate) const FILE_COLUMNS: &str = "f.id,f.volume_id,f.record,f.name,f.path,f
      h.status,h.sig_type,h.md5,h.sha256,h.entropy,h.known,a.verdict,a.signature";
 const FILE_FROM: &str = "FROM files f LEFT JOIN hashes h ON h.file_id=f.id AND h.stream='' LEFT JOIN av_results a ON a.file_id=f.id AND a.stream=''";
 
+/// A file-list query without its SELECT list or LIMIT, so the same query can be paged, counted or exported.
+pub struct ListQuery {
+    pub from_where: String,
+    pub params: Vec<SqlValue>,
+    pub order: &'static str,
+}
+
+impl ListQuery {
+    /// `limit` rows starting at row `offset`.
+    pub fn page(&self, case: &Path, offset: usize, limit: usize) -> Result<Vec<FileRow>> {
+        let sql = format!("SELECT {FILE_COLUMNS} {} ORDER BY {} LIMIT {limit} OFFSET {offset}", self.from_where, self.order);
+        Ok(run(case, &sql, &self.params)?.iter().map(|r| file_row(r)).collect())
+    }
+
+    /// How many rows the whole query finds.
+    pub fn count(&self, case: &Path) -> Result<u64> {
+        let sql = format!("SELECT count(*) {}", self.from_where);
+        Ok(run(case, &sql, &self.params)?.first().map_or(0, |r| int(&r[0]).max(0) as u64))
+    }
+}
+
 pub(crate) fn file_row(r: &[SqlValue]) -> FileRow {
     FileRow {
         id: int(&r[0]),
@@ -207,8 +228,8 @@ pub(crate) fn file_row(r: &[SqlValue]) -> FileRow {
 
 /// What a folder holds, found by path. `folder` has no trailing slash; the volume root is `""`.
 /// (Paths, not parent record numbers, because a deleted file's parent record may have been reused.)
-pub fn list_folder(case: &Path, volume_id: i64, folder: &str, show_deleted: bool, dirs_only: bool, recursive: bool, files_only: bool, limit: usize) -> Result<Vec<FileRow>> {
-    let mut sql = format!("SELECT {FILE_COLUMNS} {FILE_FROM} WHERE f.volume_id=?1");
+pub fn folder_query(volume_id: i64, folder: &str, show_deleted: bool, dirs_only: bool, recursive: bool, files_only: bool) -> ListQuery {
+    let mut sql = format!("{FILE_FROM} WHERE f.volume_id=?1");
     let mut params = vec![SqlValue::Integer(volume_id)];
     if folder.is_empty() {
         // Recursive from the root is the whole volume.
@@ -240,11 +261,11 @@ pub fn list_folder(case: &Path, volume_id: i64, folder: &str, show_deleted: bool
     } else if recursive && files_only {
         sql.push_str(" AND f.is_dir=0");
     }
-    sql.push_str(if recursive { " ORDER BY f.path COLLATE NOCASE" } else { " ORDER BY f.name COLLATE NOCASE" });
-    if recursive {
-        sql.push_str(&format!(" LIMIT {limit}"));
-    }
-    Ok(run(case, &sql, &params)?.iter().map(|r| file_row(r)).collect())
+    ListQuery { from_where: sql, params, order: if recursive { "f.path COLLATE NOCASE" } else { "f.name COLLATE NOCASE" } }
+}
+
+pub fn list_folder(case: &Path, volume_id: i64, folder: &str, show_deleted: bool, dirs_only: bool, recursive: bool, files_only: bool, limit: usize) -> Result<Vec<FileRow>> {
+    folder_query(volume_id, folder, show_deleted, dirs_only, recursive, files_only).page(case, 0, if recursive { limit } else { usize::MAX >> 1 })
 }
 
 /// Whether the volume has deleted files whose folder is gone (shown under `<orphan>`).
@@ -277,10 +298,10 @@ pub fn name_patterns(term: &str) -> Vec<String> {
 }
 
 /// Files whose name matches `term` (see `name_patterns`), in one volume or all of them.
-pub fn search_names(case: &Path, volume_id: Option<i64>, term: &str, show_deleted: bool, limit: usize) -> Result<Vec<FileRow>> {
+pub fn search_query(volume_id: Option<i64>, term: &str, show_deleted: bool) -> ListQuery {
     let patterns = name_patterns(term);
     let likes: Vec<String> = (0..patterns.len().max(1)).map(|i| format!("f.name LIKE ?{} ESCAPE '\\'", i + 1)).collect();
-    let mut sql = format!("SELECT {FILE_COLUMNS} {FILE_FROM} WHERE ({})", likes.join(" OR "));
+    let mut sql = format!("{FILE_FROM} WHERE ({})", likes.join(" OR "));
     let mut params: Vec<SqlValue> = patterns.iter().map(|p| SqlValue::Text(p.clone())).collect();
     if params.is_empty() {
         params.push(SqlValue::Text("%".into()));
@@ -292,8 +313,11 @@ pub fn search_names(case: &Path, volume_id: Option<i64>, term: &str, show_delete
     if !show_deleted {
         sql.push_str(" AND f.deleted=0");
     }
-    sql.push_str(&format!(" ORDER BY f.path COLLATE NOCASE LIMIT {limit}"));
-    Ok(run(case, &sql, &params)?.iter().map(|r| file_row(r)).collect())
+    ListQuery { from_where: sql, params, order: "f.path COLLATE NOCASE" }
+}
+
+pub fn search_names(case: &Path, volume_id: Option<i64>, term: &str, show_deleted: bool, limit: usize) -> Result<Vec<FileRow>> {
+    search_query(volume_id, term, show_deleted).page(case, 0, limit)
 }
 
 /// The kinds of file people make or save themselves, for the Files tab's "User files" view: (group, extensions).
@@ -312,14 +336,14 @@ const SYSTEM_FOLDERS: [&str; 7] = ["windows/%", "program files/%", "program file
 
 /// User-created files: those with a user-file extension from the ticked groups, leaving out the system, program and
 /// AppData folders unless `include_system` is set. In one volume or all, newest path order.
-pub fn user_files(case: &Path, volume_id: Option<i64>, groups: &[bool], include_system: bool, show_deleted: bool, limit: usize) -> Result<Vec<FileRow>> {
+pub fn user_files_query(volume_id: Option<i64>, groups: &[bool], include_system: bool, show_deleted: bool) -> Option<ListQuery> {
     let exts: Vec<String> = USER_GROUPS.iter().enumerate().filter(|(i, _)| groups.get(*i).copied().unwrap_or(false)).flat_map(|(_, g)| g.1.iter().map(|e| format!("'{e}'"))).collect();
     if exts.is_empty() {
-        return Ok(Vec::new());
+        return None;
     }
     // The text after the last dot of the name (empty when there is none).
     let ext = "CASE WHEN instr(f.name,'.')>0 THEN lower(substr(f.name, length(rtrim(f.name, replace(f.name,'.','')))+1)) ELSE '' END";
-    let mut sql = format!("SELECT {FILE_COLUMNS} {FILE_FROM} WHERE f.is_dir=0 AND {ext} IN ({})", exts.join(","));
+    let mut sql = format!("{FILE_FROM} WHERE f.is_dir=0 AND {ext} IN ({})", exts.join(","));
     let mut params: Vec<SqlValue> = Vec::new();
     if let Some(v) = volume_id {
         params.push(SqlValue::Integer(v));
@@ -334,13 +358,17 @@ pub fn user_files(case: &Path, volume_id: Option<i64>, groups: &[bool], include_
         }
         sql.push_str(" AND f.path NOT LIKE 'users/%/appdata/%'");
     }
-    sql.push_str(&format!(" ORDER BY f.path COLLATE NOCASE LIMIT {limit}"));
-    Ok(run(case, &sql, &params)?.iter().map(|r| file_row(r)).collect())
+    Some(ListQuery { from_where: sql, params, order: "f.path COLLATE NOCASE" })
+}
+
+#[cfg(test)]
+pub fn user_files(case: &Path, volume_id: Option<i64>, groups: &[bool], include_system: bool, show_deleted: bool, limit: usize) -> Result<Vec<FileRow>> {
+    user_files_query(volume_id, groups, include_system, show_deleted).map_or(Ok(Vec::new()), |q| q.page(case, 0, limit))
 }
 
 /// Files whose signature analysis gave `status` (MISMATCH, NoExt, Unknown, AllZero, ERROR), in one volume or all.
-pub fn by_signature_status(case: &Path, volume_id: Option<i64>, status: &str, show_deleted: bool, limit: usize) -> Result<Vec<FileRow>> {
-    let mut sql = format!("SELECT {FILE_COLUMNS} {FILE_FROM} WHERE h.status=?1 AND f.is_dir=0");
+pub fn signature_query(volume_id: Option<i64>, status: &str, show_deleted: bool) -> ListQuery {
+    let mut sql = format!("{FILE_FROM} WHERE h.status=?1 AND f.is_dir=0");
     let mut params = vec![SqlValue::Text(status.to_string())];
     if let Some(v) = volume_id {
         params.push(SqlValue::Integer(v));
@@ -349,8 +377,7 @@ pub fn by_signature_status(case: &Path, volume_id: Option<i64>, status: &str, sh
     if !show_deleted {
         sql.push_str(" AND f.deleted=0");
     }
-    sql.push_str(&format!(" ORDER BY f.path COLLATE NOCASE LIMIT {limit}"));
-    Ok(run(case, &sql, &params)?.iter().map(|r| file_row(r)).collect())
+    ListQuery { from_where: sql, params, order: "f.path COLLATE NOCASE" }
 }
 
 /// Ids of the files that carry a file bookmark (any folder).

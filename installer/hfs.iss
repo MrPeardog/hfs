@@ -3,7 +3,7 @@
 #ifndef AppVersion
   #define AppVersion "0.1.0"
 #endif
-#define AppBeta "beta27"
+#define AppBeta "beta29"
 #define RepoRoot ".."
 
 [Setup]

@@ -107,10 +107,10 @@ pub fn counts(case: &Path, volume: Option<i64>, scope: &str, show_deleted: bool)
 }
 
 /// The files one filter finds, by path, in one volume (or all).
-pub fn files(case: &Path, volume: Option<i64>, scope: &str, id: &str, show_deleted: bool, limit: usize) -> Result<Vec<FileRow>> {
+pub fn files_query(case: &Path, volume: Option<i64>, scope: &str, id: &str, show_deleted: bool) -> Result<data::ListQuery> {
     let defs = defs(newest_modified(case, volume));
     let d = defs.iter().find(|d| d.id == id).ok_or_else(|| format!("unknown filter {id}"))?;
-    let mut sql = format!("SELECT {} {FROM} WHERE f.is_dir=0 AND ({})", data::FILE_COLUMNS, d.cond);
+    let mut sql = format!("{FROM} WHERE f.is_dir=0 AND ({})", d.cond);
     let mut params = Vec::new();
     if let Some(v) = volume {
         params.push(SqlValue::Integer(v));
@@ -120,8 +120,12 @@ pub fn files(case: &Path, volume: Option<i64>, scope: &str, id: &str, show_delet
     if !d.deleted_ok && !show_deleted {
         sql.push_str(" AND f.deleted=0");
     }
-    sql.push_str(&format!(" ORDER BY f.path COLLATE NOCASE LIMIT {limit}"));
-    Ok(data::run(case, &sql, &params)?.iter().map(|r| data::file_row(r)).collect())
+    Ok(data::ListQuery { from_where: sql, params, order: "f.path COLLATE NOCASE" })
+}
+
+#[cfg(test)]
+pub fn files(case: &Path, volume: Option<i64>, scope: &str, id: &str, show_deleted: bool, limit: usize) -> Result<Vec<FileRow>> {
+    files_query(case, volume, scope, id, show_deleted)?.page(case, 0, limit)
 }
 
 /// The label of a filter (for the list heading).
@@ -205,6 +209,29 @@ mod tests {
 
     fn paths(rows: Vec<FileRow>) -> Vec<String> {
         rows.into_iter().map(|r| r.path).collect()
+    }
+
+    #[test]
+    fn a_list_query_pages_without_gaps_or_repeats_and_counts_the_whole_list() {
+        let p = case();
+        let q = data::folder_query(1, "", true, false, true, false);
+        assert_eq!(q.count(&p).unwrap(), 6, "root, recursive, folders included, deleted shown");
+        let all = paths(q.page(&p, 0, 100).unwrap());
+        let mut stitched = Vec::new();
+        for offset in (0..6).step_by(4) {
+            stitched.extend(paths(q.page(&p, offset, 4).unwrap()));
+        }
+        assert_eq!(stitched, all, "pages of 4 put back together are the whole list, in order");
+        assert!(q.page(&p, 6, 4).unwrap().is_empty(), "past the end is empty");
+        let files_only = data::folder_query(1, "", true, false, true, true);
+        assert_eq!(files_only.count(&p).unwrap(), 5, "files only leaves the Users folder out");
+        let hidden = data::folder_query(1, "", false, false, true, true);
+        assert_eq!(hidden.count(&p).unwrap(), 4, "deleted files hidden");
+        let sub = data::folder_query(1, "Users", true, false, true, true);
+        assert_eq!(sub.count(&p).unwrap(), 4);
+        let f = files_query(&p, Some(1), "", "photos", false).unwrap();
+        assert_eq!(f.count(&p).unwrap(), 2);
+        assert_eq!(paths(f.page(&p, 1, 1).unwrap()), vec!["Users/copy.jpg".to_string()]);
     }
 
     #[test]

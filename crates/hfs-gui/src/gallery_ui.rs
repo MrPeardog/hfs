@@ -15,6 +15,8 @@ use crate::thumbs::{self, Key, Pool, Req, Source};
 const WARN: Color32 = Color32::from_rgb(220, 160, 60);
 const DELETED: Color32 = Color32::from_rgb(210, 90, 90);
 const GOOD: Color32 = Color32::from_rgb(90, 180, 110);
+/// Carved (recovered) pictures: a purple frame and badge, unlike any volume colour or flag.
+const CARVED: Color32 = Color32::from_rgb(190, 80, 220);
 const LIMIT: usize = 200_000;
 const PREVIEW_DIM: u32 = 720;
 const MAX_IN_FLIGHT: usize = 48;
@@ -73,6 +75,8 @@ pub struct GalleryMark {
 pub struct GalleryUi {
     loaded: bool,
     carved_loaded: bool,
+    /// How many carved pictures the case has (for the button), counted when the Gallery loads.
+    carved_count: i64,
     pics: Vec<Pic>,
     shown: Vec<usize>,
     dirty: bool,
@@ -139,6 +143,7 @@ impl GalleryUi {
         GalleryUi {
             loaded: false,
             carved_loaded: false,
+            carved_count: 0,
             pics: Vec::new(),
             shown: Vec::new(),
             dirty: true,
@@ -227,6 +232,8 @@ impl GalleryUi {
         self.has_metadata = query_values(case, "SELECT EXISTS(SELECT 1 FROM metadata_runs)", &[]).ok().and_then(|t| t.rows.first().map(|r| int(&r[0]) != 0)).unwrap_or(false);
         self.needs_metadata = query_values(case, "SELECT EXISTS(SELECT 1 FROM volumes v WHERE v.ingested_at IS NOT NULL AND v.evidence_id NOT IN (SELECT id FROM evidence WHERE removed_at IS NOT NULL) AND v.id NOT IN (SELECT volume_id FROM metadata_runs))", &[]).ok().and_then(|t| t.rows.first().map(|r| int(&r[0]) != 0)).unwrap_or(false);
         self.carved_loaded = false;
+        let exts = EXTS.iter().map(|e| format!("'{e}'")).collect::<Vec<_>>().join(", ");
+        self.carved_count = query_values(case, &format!("SELECT count(*) FROM carved WHERE lower(ext) IN ({exts}) AND length > 0 AND {}", crate::data::active("volume_id")), &[]).ok().and_then(|t| t.rows.first().map(|r| int(&r[0]))).unwrap_or(0);
         if self.include_carved {
             self.load_carved(case);
         }
@@ -416,7 +423,17 @@ impl GalleryUi {
                 ui.heading("Gallery");
                 changed |= ui.add(egui::TextEdit::singleline(&mut self.filter).desired_width(150.0).hint_text("path contains")).changed();
                 changed |= ui.checkbox(&mut self.show_deleted, "Deleted").changed();
-                if ui.checkbox(&mut self.include_carved, "Carved pictures").changed() {
+                let label = if self.include_carved { format!("Carved pictures added ({}) - remove", fmt::thousands(self.carved_count as u64)) } else { format!("Add carved pictures ({})", fmt::thousands(self.carved_count as u64)) };
+                let tip = if self.carved_count == 0 {
+                    "No carved pictures yet. Run Process > Carve on a volume first."
+                } else {
+                    "Carved pictures are recovered from unallocated space and have no file name or folder. They are shown with a purple frame and a CARVED badge."
+                };
+                let clicked = ui.add_enabled(self.carved_count > 0 || self.include_carved, egui::Button::new(RichText::new(label).color(if self.include_carved { Color32::WHITE } else { CARVED })).fill(if self.include_carved { CARVED } else { Color32::TRANSPARENT }).stroke(egui::Stroke::new(1.0, CARVED))).on_hover_text(tip).clicked();
+                if clicked {
+                    self.include_carved = !self.include_carved;
+                }
+                if clicked {
                     if self.include_carved && !self.carved_loaded {
                         self.load_carved(case);
                     } else if !self.include_carved {
@@ -724,13 +741,19 @@ taken {}", pic.taken) }));
                 }
             },
         }
+        if p.carved {
+            painter.rect_stroke(img_rect.expand(3.0), 2.0, egui::Stroke::new(2.5, CARVED), egui::StrokeKind::Middle);
+            let badge = Rect::from_min_size(img_rect.min, Vec2::new(54.0, 15.0));
+            painter.rect_filled(badge, 2.0, CARVED);
+            painter.text(badge.center(), Align2::CENTER_CENTER, "CARVED", FontId::proportional(10.0), Color32::WHITE);
+        }
         if let Some(col) = vcol {
             painter.rect_stroke(img_rect.expand(2.0), 2.0, egui::Stroke::new(3.0, col), egui::StrokeKind::Middle);
         }
         if selected {
             painter.rect_stroke(rect.shrink(1.0), 4.0, egui::Stroke::new(2.0, Color32::from_rgb(70, 130, 220)), egui::StrokeKind::Inside);
         }
-        let color = if p.deleted { DELETED } else { ui.visuals().text_color() };
+        let color = if p.carved { CARVED } else if p.deleted { DELETED } else { ui.visuals().text_color() };
         painter.text(Pos2::new(rect.left() + 6.0, img_rect.bottom() + 4.0), Align2::LEFT_TOP, ellipsize(&p.name, ((self.size + 10.0) / 6.5) as usize), FontId::proportional(11.0), color);
         if let (false, Some(flag)) = (p.carved, flags.get(&p.id)) {
             let c = rect.min + Vec2::new(14.0, 14.0);
@@ -752,6 +775,9 @@ taken {}", pic.taken) }));
         egui::Panel::right("gallery_preview").resizable(true).default_size(380.0).size_range(260.0..=800.0).show(ui, |ui| {
             ui.label(RichText::new(&p.name).strong());
             ui.label(RichText::new(&p.path).weak().small());
+            if p.carved {
+                ui.label(RichText::new("CARVED: recovered from the raw data of the volume, not from a file entry (no name, folder or dates).").color(CARVED).strong().small());
+            }
             if let Some(v) = volumes.iter().find(|v| v.0 == p.volume_id) {
                 ui.label(RichText::new(format!("Volume: {}", v.3)).color(volume_color(volumes, v.0)).strong().small());
             }

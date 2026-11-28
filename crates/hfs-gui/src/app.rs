@@ -164,6 +164,7 @@ enum Detail {
     Metadata,
 }
 
+#[derive(Debug)]
 enum ListMode {
     Folder,
     Search(String),
@@ -173,6 +174,60 @@ enum ListMode {
     UserFiles,
     /// One of the built-in filters of `file_filters` (by id), with counts in the Filter menu and the side pane.
     Filter(String),
+}
+
+/// Rows per query while exporting (the whole list is never held in memory at once).
+const EXPORT_CHUNK: usize = 50_000;
+
+/// Write all rows of `query` to `dest` as CSV (times in UTC), in chunks, updating `note` with the progress.
+fn write_list_csv(case: &std::path::Path, query: &data::ListQuery, dest: &std::path::Path, note: &std::sync::Mutex<String>, ctx: &egui::Context) -> Result<u64, String> {
+    use std::io::Write;
+    fn field(s: &str) -> String {
+        if s.contains([',', '"', '\n', '\r']) {
+            format!("\"{}\"", s.replace('"', "\"\""))
+        } else {
+            s.to_string()
+        }
+    }
+    let file = std::fs::File::create(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    let mut w = std::io::BufWriter::new(file);
+    let heads = ["Path", "Name", "Folder", "Deleted", "Size", "Created (UTC)", "Modified (UTC)", "Accessed (UTC)", "MFT modified (UTC)", "Signature status", "Signature type", "MD5", "SHA-256", "Entropy", "Known", "Antivirus", "Volume id"];
+    w.write_all("\u{feff}".as_bytes()).map_err(|e| e.to_string())?;
+    w.write_all((heads.join(",") + "\r\n").as_bytes()).map_err(|e| e.to_string())?;
+    let mut done = 0u64;
+    loop {
+        let rows = query.page(case, done as usize, EXPORT_CHUNK)?;
+        for f in &rows {
+            let cells = [
+                f.path.clone(),
+                f.name.clone(),
+                if f.is_dir { "folder".to_string() } else { String::new() },
+                if f.deleted { "yes".to_string() } else { String::new() },
+                if f.is_dir { String::new() } else { f.size.to_string() },
+                fmt::time(f.created),
+                fmt::time(f.modified),
+                fmt::time(f.accessed),
+                fmt::time(f.mft_modified),
+                f.status.clone().unwrap_or_default(),
+                f.sig_type.clone().unwrap_or_default(),
+                f.md5.clone().unwrap_or_default(),
+                f.sha256.clone().unwrap_or_default(),
+                f.entropy.map(|e| format!("{e:.3}")).unwrap_or_default(),
+                f.known.map(|k| if k { "known" } else { "unknown" }.to_string()).unwrap_or_default(),
+                f.av.clone().unwrap_or_default(),
+                f.volume_id.to_string(),
+            ];
+            w.write_all((cells.iter().map(|c| field(c)).collect::<Vec<_>>().join(",") + "\r\n").as_bytes()).map_err(|e| e.to_string())?;
+        }
+        done += rows.len() as u64;
+        *note.lock().unwrap() = format!("Exporting... {} rows written", fmt::thousands(done));
+        ctx.request_repaint();
+        if rows.len() < EXPORT_CHUNK {
+            break;
+        }
+    }
+    w.flush().map_err(|e| e.to_string())?;
+    Ok(done)
 }
 
 impl ListMode {
@@ -392,6 +447,14 @@ struct Open {
     recursive: bool,
     /// With subfolders included: leave the folder entries out and list only files.
     recursive_files_only: bool,
+    /// The page of a long list shown now (0-based; `SEARCH_LIMIT` rows per page) and how many rows the whole list has.
+    page: usize,
+    page_total: u64,
+    /// What the list was built from; when it changes the list goes back to page 1.
+    page_key: String,
+    /// "Export list" runs in the background: its running flag and the last message.
+    export_busy: Arc<AtomicBool>,
+    export_note: Arc<std::sync::Mutex<String>>,
     /// Filters look in the whole volume, not just the selected folder and below.
     filter_whole: bool,
     /// The bottom area (viewer + side pane) fills the whole File System tab.
@@ -2185,6 +2248,11 @@ impl Open {
             mode: ListMode::Folder,
             recursive: false,
             recursive_files_only: true,
+            page: 0,
+            page_total: 0,
+            page_key: String::new(),
+            export_busy: Arc::new(AtomicBool::new(false)),
+            export_note: Arc::new(std::sync::Mutex::new(String::new())),
             filter_whole: false,
             pane_max: false,
             pane_detached: false,
@@ -2364,26 +2432,112 @@ impl Open {
         if self.filter_whole || self.all_volumes { String::new() } else { self.folder.clone() }
     }
 
+    /// The query behind the file list (None: nothing to list, e.g. no user-file group ticked).
+    fn list_query(&self, vol: i64) -> Result<Option<data::ListQuery>, String> {
+        let all = if self.all_volumes { None } else { Some(vol) };
+        Ok(match &self.mode {
+            ListMode::Folder => Some(data::folder_query(vol, &self.folder, self.show_deleted, false, self.recursive, self.recursive_files_only)),
+            ListMode::Search(term) => Some(data::search_query(all, term, self.show_deleted)),
+            ListMode::Signature(status) => Some(data::signature_query(all, status, self.show_deleted)),
+            ListMode::UserFiles => data::user_files_query(all, &self.uf_groups, self.uf_system, self.show_deleted),
+            ListMode::Filter(id) => Some(crate::file_filters::files_query(&self.path, all, &self.filter_scope(), id, self.show_deleted)?),
+        })
+    }
+
+    /// Whether the list is cut into pages of `SEARCH_LIMIT` rows (every list but one folder's own contents).
+    fn list_paged(&self) -> bool {
+        self.mode.is_flat() || self.recursive
+    }
+
     fn reload_list(&mut self) {
         let Some(vol) = self.vol else {
             self.list.clear();
+            self.page_total = 0;
             return;
         };
-        let rows = match &self.mode {
-            ListMode::Folder => data::list_folder(&self.path, vol, &self.folder, self.show_deleted, false, self.recursive, self.recursive_files_only, SEARCH_LIMIT),
-            ListMode::Search(term) => data::search_names(&self.path, if self.all_volumes { None } else { Some(vol) }, term, self.show_deleted, SEARCH_LIMIT),
-            ListMode::Signature(status) => data::by_signature_status(&self.path, if self.all_volumes { None } else { Some(vol) }, status, self.show_deleted, SEARCH_LIMIT),
-            ListMode::UserFiles => data::user_files(&self.path, if self.all_volumes { None } else { Some(vol) }, &self.uf_groups, self.uf_system, self.show_deleted, SEARCH_LIMIT),
-            ListMode::Filter(id) => crate::file_filters::files(&self.path, if self.all_volumes { None } else { Some(vol) }, &self.filter_scope(), id, self.show_deleted, SEARCH_LIMIT),
+        // A different query starts again at page 1; the same query (reloaded after a tag, a scan...) keeps its page.
+        let key = format!("{vol}|{:?}|{}|{}|{}|{}|{}|{}|{}|{:?}", self.mode, self.folder, self.recursive, self.recursive_files_only, self.show_deleted, self.all_volumes, self.filter_scope(), self.uf_system, self.uf_groups);
+        if key != self.page_key {
+            self.page_key = key;
+            self.page = 0;
+        }
+        let query = match self.list_query(vol) {
+            Ok(q) => q,
+            Err(e) => {
+                self.view.bookmark_note = e;
+                return;
+            }
         };
-        match rows {
-            Ok(rows) => self.list = rows,
+        let paged = self.list_paged();
+        let result = match &query {
+            None => Ok(Vec::new()),
+            Some(q) if paged => q.page(&self.path, self.page * SEARCH_LIMIT, SEARCH_LIMIT),
+            Some(q) => q.page(&self.path, 0, usize::MAX >> 1),
+        };
+        match result {
+            Ok(rows) if rows.is_empty() && self.page > 0 => {
+                // The list got shorter (rows deleted or filtered away): go back to its last page.
+                let total = query.as_ref().and_then(|q| q.count(&self.path).ok()).unwrap_or(0) as usize;
+                self.page = total.saturating_sub(1) / SEARCH_LIMIT;
+                return self.reload_list();
+            }
+            Ok(rows) => {
+                let offset = if paged { self.page * SEARCH_LIMIT } else { 0 };
+                self.page_total = match &query {
+                    // A full page may have more behind it: count. A short page is the end of the list.
+                    Some(q) if paged && rows.len() >= SEARCH_LIMIT => q.count(&self.path).unwrap_or((offset + rows.len()) as u64),
+                    _ => (offset + rows.len()) as u64,
+                };
+                self.list = rows;
+            }
             Err(e) => self.view.bookmark_note = e,
         }
         let listed: std::collections::HashSet<i64> = self.list.iter().map(|f| f.id).collect();
         self.multi.retain(|id| listed.contains(id));
         // The shown rows (sorted, filtered) are rebuilt from the new list at the next draw.
         self.files_table.invalidate();
+    }
+
+    /// Go to another page of the list.
+    fn goto_page(&mut self, page: usize) {
+        if page != self.page {
+            self.page = page;
+            self.selected = None;
+            self.reload_list();
+        }
+    }
+
+    /// Write every row of the current list (not just the shown page) to a CSV file, in the background.
+    fn export_list(&mut self, ctx: &egui::Context) {
+        let Some(vol) = self.vol else { return };
+        let query = match self.list_query(vol) {
+            Ok(Some(q)) => q,
+            Ok(None) => return,
+            Err(e) => {
+                *self.export_note.lock().unwrap() = e;
+                return;
+            }
+        };
+        let name = match &self.mode {
+            ListMode::Folder => "files".to_string(),
+            ListMode::Search(_) => "search".to_string(),
+            ListMode::Signature(s) => format!("signature-{s}"),
+            ListMode::UserFiles => "user-files".to_string(),
+            ListMode::Filter(id) => format!("filter-{id}"),
+        };
+        let Some(dest) = rfd::FileDialog::new().set_title("Save every row of this list as CSV").add_filter("CSV", &["csv"]).set_file_name(format!("{name}.csv")).save_file() else { return };
+        let (case, busy, note, ctx) = (self.path.clone(), self.export_busy.clone(), self.export_note.clone(), ctx.clone());
+        busy.store(true, Ordering::SeqCst);
+        *note.lock().unwrap() = "Exporting...".to_string();
+        std::thread::spawn(move || {
+            let msg = match write_list_csv(&case, &query, &dest, &note, &ctx) {
+                Ok(n) => format!("Saved {} row(s) to {}", fmt::thousands(n), dest.display()),
+                Err(e) => format!("Export failed: {e}"),
+            };
+            *note.lock().unwrap() = msg;
+            busy.store(false, Ordering::SeqCst);
+            ctx.request_repaint();
+        });
     }
 
     fn select_volume(&mut self, id: i64) {
@@ -2870,24 +3024,59 @@ impl Open {
                 }
             });
             let heading = match &self.mode {
-                ListMode::Folder if self.recursive => format!("/{} and all subfolders{}", self.folder, if self.list.len() >= SEARCH_LIMIT { " (limit reached)" } else { "" }),
+                ListMode::Folder if self.recursive => format!("/{} and all subfolders", self.folder),
                 ListMode::Folder => format!("/{}", self.folder),
-                ListMode::UserFiles => format!("User files: {} found{}", self.list.len(), if self.list.len() >= SEARCH_LIMIT { " (limit reached)" } else { "" }),
-                ListMode::Search(t) => format!("Search \"{t}\": {} found{}", self.list.len(), if self.list.len() >= SEARCH_LIMIT { " (limit reached)" } else { "" }),
-                ListMode::Filter(id) => format!("Filter: {}{}: {} found{}", crate::file_filters::label(id), if self.filter_scope().is_empty() { String::new() } else { format!(" in /{}", self.folder) }, self.list.len(), if self.list.len() >= SEARCH_LIMIT { " (limit reached)" } else { "" }),
+                ListMode::UserFiles => format!("User files: {} found", fmt::thousands(self.page_total)),
+                ListMode::Search(t) => format!("Search \"{t}\": {} found", fmt::thousands(self.page_total)),
+                ListMode::Filter(id) => format!("Filter: {}{}: {} found", crate::file_filters::label(id), if self.filter_scope().is_empty() { String::new() } else { format!(" in /{}", self.folder) }, fmt::thousands(self.page_total)),
                 ListMode::Signature(st) => format!(
                     "Signature analysis, {}: {} found{}",
                     SIG_VIEWS.iter().find(|v| v.1 == st).map_or(st.as_str(), |v| v.0),
-                    self.list.len(),
-                    if self.list.is_empty() { " (the analysis runs with Process > Scan: run it on this volume first)" } else if self.list.len() >= SEARCH_LIMIT { " (limit reached)" } else { "" }
+                    fmt::thousands(self.page_total),
+                    if self.list.is_empty() { " (the analysis runs with Process > Scan: run it on this volume first)" } else { "" }
                 ),
             };
             let zone_note = if self.all_volumes && self.mode.is_flat() { "each volume's own time zone".to_string() } else { self.zone_of(self.vol).name().to_string() };
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(format!("{heading}    ({} items)    times in {zone_note}", fmt::thousands(self.list.len() as u64))).weak());
+                let items = if self.list_paged() && self.page_total > self.list.len() as u64 {
+                    let first = self.page * SEARCH_LIMIT + 1;
+                    format!("rows {}-{} of {}", fmt::thousands(first as u64), fmt::thousands((first + self.list.len() - 1) as u64), fmt::thousands(self.page_total))
+                } else {
+                    format!("{} items", fmt::thousands(self.list.len() as u64))
+                };
+                ui.label(RichText::new(format!("{heading}    ({items})    times in {zone_note}")).weak());
+                if self.list_paged() && self.page_total > SEARCH_LIMIT as u64 {
+                    let pages = (self.page_total as usize).div_ceil(SEARCH_LIMIT);
+                    let last = pages - 1;
+                    let mut to = None;
+                    if ui.add_enabled(self.page > 0, egui::Button::new("|<").small()).on_hover_text("First page").clicked() {
+                        to = Some(0);
+                    }
+                    if ui.add_enabled(self.page > 0, egui::Button::new("<").small()).on_hover_text("Previous page").clicked() {
+                        to = Some(self.page - 1);
+                    }
+                    ui.label(format!("page {} of {}", self.page + 1, pages));
+                    if ui.add_enabled(self.page < last, egui::Button::new(">").small()).on_hover_text("Next page").clicked() {
+                        to = Some(self.page + 1);
+                    }
+                    if ui.add_enabled(self.page < last, egui::Button::new(">|").small()).on_hover_text("Last page").clicked() {
+                        to = Some(last);
+                    }
+                    if let Some(p) = to {
+                        self.goto_page(p);
+                    }
+                }
+                let busy = self.export_busy.load(Ordering::SeqCst);
+                if ui.add_enabled(!busy && self.page_total > 0, egui::Button::new("Export list...").small()).on_hover_text("Save every row of this list (all pages, not just the rows shown) as a CSV file. Times are in UTC. Column filters are not applied.").clicked() {
+                    self.export_list(ui.ctx());
+                }
+                let note = self.export_note.lock().map(|n| n.clone()).unwrap_or_default();
+                if !note.is_empty() {
+                    ui.label(RichText::new(note).weak());
+                }
                 ui.separator();
                 ui.checkbox(&mut self.all_volumes, "all volumes");
-                if ui.checkbox(&mut self.recursive, "include subfolders").on_hover_text("List every file below the selected folder, all levels deep, with the Path column (limited to 20,000 rows)").changed() {
+                if ui.checkbox(&mut self.recursive, "include subfolders").on_hover_text("List every file below the selected folder, all levels deep, with the Path column (20,000 rows per page; use the page buttons for the rest)").changed() {
                     self.reload_list();
                 }
                 if self.recursive && ui.checkbox(&mut self.recursive_files_only, "files only").on_hover_text("With subfolders included: list only files, not the folder entries").changed() {
