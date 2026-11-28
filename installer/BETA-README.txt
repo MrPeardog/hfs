@@ -1,4 +1,4 @@
-HFS - Hurst Forensic Suite   BETA 23 (version 0.1.0)
+HFS - Hurst Forensic Suite   BETA 29 (version 0.1.0)
 =====================================================
 (** PLEASE VALIDATE EVERYTHING **)
 Thank you for testing. This is a working beta, not a finished product. It is a
