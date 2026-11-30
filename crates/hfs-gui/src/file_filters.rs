@@ -23,7 +23,7 @@ pub struct FilterDef {
 }
 
 /// The text after the last dot of a file name, lower case (empty when there is none).
-const EXT: &str = "CASE WHEN instr(f.name,'.')>0 THEN lower(substr(f.name, length(rtrim(f.name, replace(f.name,'.','')))+1)) ELSE '' END";
+pub(crate) const EXT: &str = "CASE WHEN instr(f.name,'.')>0 THEN lower(substr(f.name, length(rtrim(f.name, replace(f.name,'.','')))+1)) ELSE '' END";
 
 fn ext_in(exts: &[&str]) -> String {
     format!("{EXT} IN ({})", exts.iter().map(|e| format!("'{e}'")).collect::<Vec<_>>().join(","))
@@ -66,7 +66,7 @@ pub fn defs(newest: i64) -> Vec<FilterDef> {
     ]
 }
 
-const FROM: &str = "FROM files f LEFT JOIN hashes h ON h.file_id=f.id AND h.stream='' LEFT JOIN av_results a ON a.file_id=f.id AND a.stream=''";
+pub(crate) const FROM: &str = "FROM files f LEFT JOIN hashes h ON h.file_id=f.id AND h.stream='' LEFT JOIN av_results a ON a.file_id=f.id AND a.stream=''";
 
 /// The newest modified time among the files in scope (0 when none).
 fn newest_modified(case: &Path, volume: Option<i64>) -> i64 {
@@ -79,7 +79,7 @@ fn newest_modified(case: &Path, volume: Option<i64>) -> i64 {
 
 /// Narrow a query to one folder and everything below it (`scope` is the folder's path; empty means the whole volume).
 /// Needs the volume as `?1`; the folder bounds are added as the next two parameters.
-fn add_scope(sql: &mut String, params: &mut Vec<SqlValue>, scope: &str) {
+pub(crate) fn add_scope(sql: &mut String, params: &mut Vec<SqlValue>, scope: &str) {
     if scope.is_empty() || params.is_empty() {
         return;
     }

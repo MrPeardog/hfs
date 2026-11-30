@@ -174,6 +174,8 @@ enum ListMode {
     UserFiles,
     /// One of the built-in filters of `file_filters` (by id), with counts in the Filter menu and the side pane.
     Filter(String),
+    /// Files of one type: by extension or by detected signature (`file_types`).
+    FileType(crate::file_types::Kind, String),
 }
 
 /// Rows per query while exporting (the whole list is never held in memory at once).
@@ -463,6 +465,9 @@ struct Open {
     pane_detached: bool,
     /// Live counts for the built-in filters (Filter menu, side pane Filter tab).
     filter_counts: crate::file_filters::Counts,
+    type_counts: crate::file_types::Counts,
+    type_kind: crate::file_types::Kind,
+    type_search: String,
     show_deleted: bool,
     /// The ticked groups of data::USER_GROUPS and whether system, program and AppData folders are included.
     uf_groups: [bool; 6],
@@ -2271,6 +2276,9 @@ impl Open {
             pane_max: false,
             pane_detached: false,
             filter_counts: Default::default(),
+            type_counts: Default::default(),
+            type_kind: crate::file_types::Kind::Extension,
+            type_search: String::new(),
             show_deleted: true,
             uf_groups: [true, true, true, true, true, false],
             uf_system: false,
@@ -2389,6 +2397,7 @@ impl Open {
         self.c_for = None; // the carved tab reloads itself when it sees this
         self.e_for = None;
         self.filter_counts.invalidate();
+        self.type_counts.invalidate();
         self.hs.invalidate();
         self.kw.invalidate();
         self.art.invalidate();
@@ -2455,6 +2464,7 @@ impl Open {
             ListMode::Signature(status) => Some(data::signature_query(all, status, self.show_deleted)),
             ListMode::UserFiles => data::user_files_query(all, &self.uf_groups, self.uf_system, self.show_deleted),
             ListMode::Filter(id) => Some(crate::file_filters::files_query(&self.path, all, &self.filter_scope(), id, self.show_deleted)?),
+            ListMode::FileType(kind, key) => Some(crate::file_types::files_query(all, &self.filter_scope(), self.show_deleted, *kind, key)),
         })
     }
 
@@ -2538,6 +2548,7 @@ impl Open {
             ListMode::Signature(s) => format!("signature-{s}"),
             ListMode::UserFiles => "user-files".to_string(),
             ListMode::Filter(id) => format!("filter-{id}"),
+            ListMode::FileType(kind, key) => format!("type-{}-{}", kind.label(), if key.is_empty() { "none" } else { key.as_str() }).replace(['/', '\\', ' '], "_"),
         };
         let Some(dest) = rfd::FileDialog::new().set_title("Save every row of this list as CSV").add_filter("CSV", &["csv"]).set_file_name(format!("{name}.csv")).save_file() else { return };
         let (case, busy, note, ctx) = (self.path.clone(), self.export_busy.clone(), self.export_note.clone(), ctx.clone());
@@ -2741,6 +2752,7 @@ impl Open {
                         } else if ui.add_enabled(!busy, egui::Button::new("Remove from case...")).clicked() {
                             self.remove_form = Some((ev.id, String::new()));
                         }
+                        egui::Grid::new(("evlayout", ev.id)).num_columns(2).spacing([24.0, 0.0]).show(ui, |ui| {
                         egui::Grid::new(("evgrid", ev.id)).num_columns(2).show(ui, |ui| {
                             ui.label("Image");
                             ui.label(&ev.path);
@@ -2802,6 +2814,29 @@ impl Open {
                             ui.label(RichText::new("NTFS and journal times are UTC and are shown in this zone. FAT times carry no zone: they are read as this zone's wall clock.").weak());
                             ui.end_row();
                         });
+                        ui.vertical(|ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong("Image details");
+                                ui.label(RichText::new(format!("(stored in the {} container)", ev.format)).weak());
+                                if ev.removed.is_none() && ui.add_enabled(!busy, egui::Button::new("Re-read from image")).on_hover_text("Read every detail stored in the image file again (case and examiner information, acquisition dates and software, media information, stored hashes, read errors)").clicked() {
+                                    *job = Some(Job::RefreshInfo(ev.id));
+                                }
+                            });
+                            if ev.info.is_empty() {
+                                ui.label(RichText::new("No details stored for this image. Press \"Re-read from image\".").weak());
+                            } else {
+                                let value_w = (ui.available_width() - 190.0).clamp(160.0, 560.0);
+                                egui::Grid::new(("evinfo", ev.id)).num_columns(2).striped(true).max_col_width(value_w).spacing([12.0, 3.0]).show(ui, |ui| {
+                                    for (k, v) in &ev.info {
+                                        ui.label(RichText::new(k).weak());
+                                        ui.add(egui::Label::new(v).selectable(true));
+                                        ui.end_row();
+                                    }
+                                });
+                            }
+                        });
+                        ui.end_row();
+                        });
                         if ev.removed.is_none() {
                             let loaded: Vec<(usize, String)> = self.volumes.iter().filter(|v| v.evidence_id == ev.id && v.files.is_some()).map(|v| (v.idx, v.title())).collect();
                             ui.horizontal(|ui| {
@@ -2844,13 +2879,37 @@ impl Open {
                             }
                         }
                         ui.add_space(4.0);
-                        for v in self.volumes.clone().iter().filter(|v| v.evidence_id == ev.id) {
+                        // The whole disk in sector order: partitions with their type, and the unallocated stretches between.
+                        let mine: Vec<data::VolumeItem> = self.volumes.iter().filter(|v| v.evidence_id == ev.id).cloned().collect();
+                        let physical: Vec<(usize, u64, u64)> = mine.iter().enumerate().filter(|(_, v)| v.idx < 1000 && !v.label.starts_with("Shadow copy") && v.kind != "LVM volume").map(|(i, v)| (i, v.start_lba, v.sectors)).collect();
+                        let mut order: Vec<(Option<(u64, u64)>, Option<(usize, bool)>)> = crate::disk_map::layout(&physical, ev.size / 512)
+                            .into_iter()
+                            .map(|r| match r {
+                                crate::disk_map::MapRow::Gap(s, n) => (Some((s, n)), None),
+                                crate::disk_map::MapRow::Part(i, nested) => (None, Some((i, nested))),
+                            })
+                            .collect();
+                        // Logical (LVM) volumes and shadow copies come after the disk's own layout.
+                        order.extend(mine.iter().enumerate().filter(|(i, _)| !physical.iter().any(|p| p.0 == *i)).map(|(i, _)| (None, Some((i, false)))));
+                        ui.label(RichText::new(format!("Disk layout: {} sectors of 512 bytes ({})", fmt::thousands(ev.size / 512), fmt::human(ev.size))).weak());
+                        for (gap, part) in order {
+                            if let Some((start, n)) = gap {
+                                ui.label(RichText::new(format!("Unallocated: {}-{}   ({} sectors, {})", fmt::thousands(start), fmt::thousands(start + n - 1), fmt::thousands(n), fmt::human(n * 512))).weak().italics());
+                                continue;
+                            }
+                            let Some((vi, nested)) = part else { continue };
+                            let v = &mine[vi];
                             ui.horizontal(|ui| {
+                                if nested {
+                                    ui.add_space(18.0);
+                                }
                                 let selected = self.vol == Some(v.id);
                                 if ui.selectable_label(selected, v.title()).clicked() {
                                     self.select_volume(v.id);
                                 }
-                                ui.label(RichText::new(format!("start {}, {} sectors", fmt::thousands(v.start_lba), fmt::thousands(v.sectors))).weak());
+                                let kind = crate::disk_map::type_name(&v.kind);
+                                let end = (v.start_lba + v.sectors).saturating_sub(1);
+                                ui.label(RichText::new(format!("{}{}-{}, {}", if kind.is_empty() { String::new() } else { format!("{kind}: ") }, fmt::thousands(v.start_lba), fmt::thousands(end), fmt::human(v.sectors * 512))).weak());
                                 match v.files {
                                     Some(n) => {
                                         if ui.link(format!("{} files - browse", fmt::thousands(n))).clicked() {
@@ -3020,6 +3079,19 @@ impl Open {
                     self.mode = ListMode::Filter(id);
                     self.reload_list();
                 }
+                let mut type_pick: Option<(crate::file_types::Kind, String)> = None;
+                ui.menu_button("File Types", |ui| {
+                    egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
+                        type_pick = self.types_picker(ui);
+                    });
+                    if type_pick.is_some() {
+                        ui.close();
+                    }
+                });
+                if let Some((kind, key)) = type_pick {
+                    self.mode = ListMode::FileType(kind, key);
+                    self.reload_list();
+                }
                 egui::ComboBox::from_id_salt("quickfilter").selected_text("Quick filter").show_ui(ui, |ui| {
                     for (label, pat) in QUICK_FILTERS {
                         if ui.selectable_label(false, *label).on_hover_text("Filters the Name column; the same text works typed into the column's filter box").clicked() {
@@ -3043,6 +3115,7 @@ impl Open {
                 ListMode::UserFiles => format!("User files: {} found", fmt::thousands(self.page_total)),
                 ListMode::Search(t) => format!("Search \"{t}\": {} found", fmt::thousands(self.page_total)),
                 ListMode::Filter(id) => format!("Filter: {}{}: {} found", crate::file_filters::label(id), if self.filter_scope().is_empty() { String::new() } else { format!(" in /{}", self.folder) }, fmt::thousands(self.page_total)),
+                ListMode::FileType(kind, key) => format!("File type, {}: {}{}: {} found", kind.label(), crate::file_types::shown(*kind, key), if self.filter_scope().is_empty() { String::new() } else { format!(" in /{}", self.folder) }, fmt::thousands(self.page_total)),
                 ListMode::Signature(st) => format!(
                     "Signature analysis, {}: {} found{}",
                     SIG_VIEWS.iter().find(|v| v.1 == st).map_or(st.as_str(), |v| v.0),
@@ -3757,11 +3830,62 @@ impl Open {
         pick
     }
 
+    /// File counts by extension or by detected signature, for the volume (or folder) being listed, with a search box.
+    /// Returns the type chosen. A row lists those files.
+    fn types_picker(&mut self, ui: &mut egui::Ui) -> Option<(crate::file_types::Kind, String)> {
+        use crate::file_types::{shown, Kind};
+        let vol = if self.all_volumes { None } else { self.vol };
+        let scope = self.filter_scope();
+        self.type_counts.ensure(&self.path, vol, &scope, self.show_deleted, self.type_kind);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.type_kind, Kind::Extension, "By extension").on_hover_text("What the file name says");
+            ui.selectable_value(&mut self.type_kind, Kind::Signature, "By signature").on_hover_text("What the file's first bytes say (needs the signature analysis: Process > Scan)");
+        });
+        self.type_counts.ensure(&self.path, vol, &scope, self.show_deleted, self.type_kind);
+        if !self.type_counts.error.is_empty() {
+            ui.colored_label(egui::Color32::from_rgb(200, 80, 60), &self.type_counts.error);
+        }
+        if !self.all_volumes {
+            let here = if self.folder.is_empty() { "[root]".to_string() } else { format!("/{}", self.folder) };
+            if ui.checkbox(&mut self.filter_whole, "whole volume").on_hover_text("Off: count only the selected folder and its subfolders. On: the whole volume.").changed() {
+                if matches!(self.mode, ListMode::FileType(..)) {
+                    self.reload_list();
+                }
+            }
+            ui.label(RichText::new(if self.filter_whole { "Counts for this volume".to_string() } else { format!("Counts for {here} and below") }).weak().small());
+        } else {
+            ui.label(RichText::new("Counts for all volumes").weak().small());
+        }
+        ui.add(egui::TextEdit::singleline(&mut self.type_search).hint_text("Find a type...").desired_width(f32::INFINITY));
+        let needle = self.type_search.trim().to_lowercase();
+        let rows = &self.type_counts.rows;
+        let total: i64 = rows.iter().map(|r| r.count).sum();
+        let none = rows.iter().find(|r| r.key.is_empty()).map_or(0, |r| r.count);
+        if self.type_kind == Kind::Signature && total > 0 && none == total {
+            ui.label(RichText::new("No signature results yet: run Process > Scan with the signature analysis on this volume.").weak().small());
+        }
+        ui.label(RichText::new(format!("{} types, {} files", fmt::thousands(rows.len() as u64), fmt::thousands(total as u64))).weak().small());
+        ui.separator();
+        let mut pick = None;
+        egui::Grid::new("type_counts").num_columns(3).striped(true).spacing([14.0, 2.0]).show(ui, |ui| {
+            for r in rows.iter().filter(|r| needle.is_empty() || shown(self.type_kind, &r.key).to_lowercase().contains(&needle)) {
+                let active = matches!(&self.mode, ListMode::FileType(k, key) if *k == self.type_kind && *key == r.key);
+                if ui.selectable_label(active, shown(self.type_kind, &r.key)).clicked() {
+                    pick = Some((self.type_kind, r.key.clone()));
+                }
+                ui.label(RichText::new(fmt::thousands(r.count as u64)).monospace());
+                ui.label(RichText::new(fmt::human(r.bytes as u64)).weak());
+                ui.end_row();
+            }
+        });
+        pick
+    }
+
     /// The side pane (lower right of the File System tab): facts and bookmarking for the item clicked in the list. The
     /// viewer may be locked on another file; this pane always follows the list.
     fn side_pane(&mut self, ui: &mut egui::Ui, busy: bool) {
         ui.horizontal(|ui| {
-            for tab in ["Details", "Bookmark", "Inspector", "Filter"] {
+            for tab in ["Details", "Bookmark", "Inspector", "Filter", "File Types"] {
                 if ui.selectable_label(self.view.layout.pane_tab == tab, tab).clicked() {
                     self.view.layout.pane_tab = tab.to_string();
                 }
@@ -3775,6 +3899,17 @@ impl Open {
             });
             if let Some(id) = pick {
                 self.mode = ListMode::Filter(id);
+                self.reload_list();
+            }
+            return;
+        }
+        if self.view.layout.pane_tab == "File Types" {
+            let mut pick = None;
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                pick = self.types_picker(ui);
+            });
+            if let Some((kind, key)) = pick {
+                self.mode = ListMode::FileType(kind, key);
                 self.reload_list();
             }
             return;
@@ -4131,6 +4266,7 @@ impl Open {
         self.carved_table.invalidate();
         self.bookmarks_table.invalidate();
         self.filter_counts.invalidate();
+        self.type_counts.invalidate();
         if let Ok(c) = data::counts(&self.path) {
             self.counts.bookmarks = c.bookmarks;
         }

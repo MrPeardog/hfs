@@ -653,6 +653,19 @@ impl Case {
         Ok(id)
     }
 
+    /// Read the container details (case info, acquisition details, media information, stored hashes) from the image
+    /// file again and keep them with the evidence. Returns how many details were found.
+    pub fn refresh_evidence_info(&mut self, evidence_id: i64) -> Result<usize> {
+        let ev = self.evidence_by_id(evidence_id)?;
+        let image = hfs_image::open(std::path::Path::new(&ev.path))?;
+        let meta = image.metadata();
+        let info = meta.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("
+");
+        self.conn.execute("UPDATE evidence SET info = ? WHERE id = ?", params![info, evidence_id])?;
+        self.log("refresh-evidence-info", &format!("evidence {evidence_id} \"{}\": {} detail(s) read from the image", ev.label, meta.len()))?;
+        Ok(meta.len())
+    }
+
     fn evidence_from_row(r: &rusqlite::Row) -> rusqlite::Result<EvidenceRow> {
         Ok(EvidenceRow {
             id: r.get(0)?,

@@ -145,6 +145,8 @@ pub enum Job {
     Journal(i64, usize),
     /// Set an evidence item's time zone (an IANA name) and re-read its floating (FAT) times in it.
     SetTimeZone(i64, String),
+    /// Read an evidence item's container details from the image file again.
+    RefreshInfo(i64),
     /// Take an evidence item out of the case's views (reason, examiner); nothing is deleted.
     RemoveEvidence(i64, String, String),
     /// Undo a removal (examiner).
@@ -314,6 +316,7 @@ impl Job {
             Job::SignatureScan(e, p) => format!("File signature analysis of evidence {e} partition {p}"),
             Job::Journal(e, p) => format!("Loading journal of evidence {e} partition {p}"),
             Job::SetTimeZone(e, z) => format!("Setting the time zone of evidence {e} to {z}"),
+            Job::RefreshInfo(e) => format!("Reading the image details of evidence {e}"),
             Job::RemoveEvidence(e, ..) => format!("Removing evidence {e} from the case"),
             Job::RestoreEvidence(e, _) => format!("Restoring evidence {e} to the case"),
             Job::Entropy(r) if r.whole_volume => format!("Entropy test of evidence {} partition {} (whole volume)", r.evidence, r.part),
@@ -408,6 +411,7 @@ pub fn run_job(job: Job, case_path: PathBuf, ctx: eframe::egui::Context, cancel:
                 Job::Journal(e, p) => ops::load_journal(&mut case, e, Some(p)).map(|r| format!("{r:?}")).map_err(err),
                 Job::RemoveEvidence(e, reason, by) => case.remove_evidence(e, &reason, &by).map(|_| "removed from the case (nothing deleted)".to_string()).map_err(err),
                 Job::RestoreEvidence(e, by) => case.restore_evidence(e, &by).map(|_| "restored to the case".to_string()).map_err(err),
+                Job::RefreshInfo(e) => case.refresh_evidence_info(e).map(|n| format!("{n} image details read")).map_err(err),
                 Job::SetTimeZone(e, zone) => case.set_evidence_tz(e, &zone).map(|n| format!("{n} files with local times re-read")).map_err(err),
                 Job::Entropy(r) if r.whole_volume => hfs_case::entropy::test_volume(&mut case, r.evidence, Some(r.part), 512, &mut progress)
                     .map(|x| format!("{}: {:.4} bits per byte over {}", x.verdict.label(), x.entropy, fmt::human(x.bytes)))

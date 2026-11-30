@@ -149,27 +149,162 @@ fn parse_header_text(raw: &[u8], meta: &mut Vec<(String, String)>) -> io::Result
         String::from_utf8_lossy(&z).into_owned()
     };
     let lines: Vec<&str> = text.lines().collect();
-    if lines.len() < 4 {
-        return Ok(());
-    }
-    for (k, v) in lines[2].split('\t').zip(lines[3].split('\t')) {
-        let name = match k {
-            "a" => "Description",
-            "c" => "Case number",
-            "n" => "Evidence number",
-            "e" => "Examiner",
-            "t" => "Notes",
-            "av" => "Acquisition software",
-            "ov" => "Acquisition OS",
-            "m" => "Acquired",
-            "u" => "System date",
-            _ => continue,
+    // Line 0 is the number of categories. Each category is its name, optionally a line of counts, a line of field
+    // names and a line of values: "main" (the case details), "srce" (the source device), "sub" (sub-sources).
+    let mut i = 1;
+    while i < lines.len() {
+        let cat = lines[i].trim();
+        i += 1;
+        if cat.is_empty() {
+            continue;
+        }
+        if cat != "main" && i < lines.len() && lines[i].split('\t').all(|t| t.trim().parse::<i64>().is_ok()) {
+            i += 1;
+        }
+        if i + 1 >= lines.len() {
+            break;
+        }
+        let (keys, vals) = (lines[i], lines[i + 1]);
+        i += 2;
+        let prefix = match cat {
+            "srce" => "Source: ",
+            "sub" => "Sub-source: ",
+            _ => "",
         };
-        if !v.is_empty() {
-            meta.push((name.to_string(), v.to_string()));
+        for (k, v) in keys.split('\t').zip(vals.split('\t')) {
+            let v = v.trim();
+            if v.is_empty() || v == "-1" {
+                continue;
+            }
+            let (name, value) = match (cat, k) {
+                ("main", "a") => ("Description".to_string(), v.to_string()),
+                ("main", "c") => ("Case number".to_string(), v.to_string()),
+                ("main", "n") => ("Evidence number".to_string(), v.to_string()),
+                ("main", "e") => ("Examiner".to_string(), v.to_string()),
+                ("main", "t") => ("Notes".to_string(), v.to_string()),
+                ("main", "av") => ("Acquisition software".to_string(), v.to_string()),
+                ("main", "ov") => ("Acquisition OS".to_string(), v.to_string()),
+                ("main", "m") => ("Acquired".to_string(), acq_date(v)),
+                ("main", "u") => ("System date".to_string(), acq_date(v)),
+                ("main", "p") if v != "0" => ("Password hash".to_string(), v.to_string()),
+                ("main", "p") => continue,
+                ("main", "r") => ("Compression (header)".to_string(), v.to_string()),
+                (_, "n") => (format!("{prefix}Name"), v.to_string()),
+                (_, "id") => (format!("{prefix}Identifier"), v.to_string()),
+                (_, "ev") => (format!("{prefix}Model"), v.to_string()),
+                (_, "tb") => (format!("{prefix}Total bytes"), v.to_string()),
+                (_, "lo") => (format!("{prefix}Logical offset"), v.to_string()),
+                (_, "po") => (format!("{prefix}Physical offset"), v.to_string()),
+                (_, "ah") => (format!("{prefix}MD5"), v.to_string()),
+                (_, "sh") => (format!("{prefix}SHA1"), v.to_string()),
+                (_, "gu") => (format!("{prefix}GUID"), v.to_string()),
+                (_, "pgu") => (format!("{prefix}Parent GUID"), v.to_string()),
+                (_, "aq") => (format!("{prefix}Acquired"), acq_date(v)),
+                (_, "nu") => (format!("{prefix}Number"), v.to_string()),
+                (_, "co") => (format!("{prefix}Content"), v.to_string()),
+                (_, "p") => continue,
+                _ => (format!("{prefix}Header field \"{k}\""), v.to_string()),
+            };
+            meta.push((name, value));
         }
     }
     Ok(())
+}
+
+/// An acquisition date as stored: "2026 10 17 1 2 3" (the acquiring computer's clock) or Unix seconds (UTC).
+fn acq_date(v: &str) -> String {
+    let p: Vec<&str> = v.split_whitespace().collect();
+    if p.len() == 6 && p.iter().all(|x| x.bytes().all(|c| c.is_ascii_digit())) {
+        return format!("{}-{:0>2}-{:0>2} {:0>2}:{:0>2}:{:0>2} (clock of the acquiring computer)", p[0], p[1], p[2], p[3], p[4], p[5]);
+    }
+    if let [one] = p.as_slice() {
+        if let Ok(t) = one.parse::<i64>() {
+            if t > 100_000_000 {
+                let (days, rem) = (t.div_euclid(86_400), t.rem_euclid(86_400));
+                // Days since 1970-01-01 to a calendar date (civil_from_days).
+                let z = days + 719_468;
+                let era = z.div_euclid(146_097);
+                let doe = z.rem_euclid(146_097);
+                let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+                let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+                let mp = (5 * doy + 2) / 153;
+                let d = doy - (153 * mp + 2) / 5 + 1;
+                let m = if mp < 10 { mp + 3 } else { mp - 9 };
+                let y = yoe + era * 400 + i64::from(m <= 2);
+                return format!("{y}-{m:02}-{d:02} {:02}:{:02}:{:02} UTC", rem / 3600, rem % 3600 / 60, rem % 60);
+            }
+        }
+    }
+    v.to_string()
+}
+
+fn guid_text(b: &[u8]) -> String {
+    format!("{:08x}-{:04x}-{:04x}-{}-{}", u32le(b, 0), u16::from_le_bytes([b[4], b[5]]), u16::from_le_bytes([b[6], b[7]]), hex(&b[8..10]), hex(&b[10..16]))
+}
+
+/// What the volume (media information) section says about the original media and how it was imaged.
+fn volume_meta(b: &[u8], meta: &mut Vec<(String, String)>) {
+    let kind = match b[0] {
+        0x00 => "Removable disk".to_string(),
+        0x01 => "Fixed disk".to_string(),
+        0x03 => "Optical disc".to_string(),
+        0x0e => "Logical files".to_string(),
+        0x10 => "RAM".to_string(),
+        n => format!("Unknown (0x{n:02x})"),
+    };
+    meta.push(("Media type".into(), kind));
+    if b.len() >= 37 {
+        let f = b[36];
+        let mut parts = vec![if f & 2 != 0 { "physical device" } else { "logical volume or file" }];
+        if f & 4 != 0 {
+            parts.push("acquired with Fastbloc");
+        }
+        if f & 8 != 0 {
+            parts.push("acquired with Tableau");
+        }
+        meta.push(("Media flags".into(), parts.join(", ")));
+    }
+    meta.push(("Sector count".into(), u64le(b, 16).to_string()));
+    meta.push(("Bytes per sector".into(), u32le(b, 12).to_string()));
+    meta.push(("Sectors per chunk".into(), u32le(b, 8).to_string()));
+    if b.len() >= 36 && (u32le(b, 24) | u32le(b, 28) | u32le(b, 32)) != 0 {
+        meta.push(("Disk geometry (C/H/S)".into(), format!("{} / {} / {}", u32le(b, 24), u32le(b, 28), u32le(b, 32))));
+    }
+    if b.len() >= 53 {
+        let c = match b[52] {
+            0 => "none".to_string(),
+            1 => "fast (good)".to_string(),
+            2 => "best".to_string(),
+            n => format!("level {n}"),
+        };
+        meta.push(("Compression level".into(), c));
+    }
+    if b.len() >= 60 {
+        meta.push(("Error granularity (sectors)".into(), u32le(b, 56).to_string()));
+    }
+    if b.len() >= 80 && b[64..80].iter().any(|&x| x != 0) {
+        meta.push(("Set identifier (GUID)".into(), guid_text(&b[64..80])));
+    }
+}
+
+/// The error2 section: sector ranges the imaging software could not read.
+fn error_meta(b: &[u8], meta: &mut Vec<(String, String)>) {
+    if b.len() < 4 {
+        return;
+    }
+    let n = u32le(b, 0) as usize;
+    if n == 0 {
+        meta.push(("Acquisition read errors".into(), "none recorded".into()));
+        return;
+    }
+    let ranges: Vec<String> = (0..n.min(10))
+        .filter_map(|k| {
+            let o = 520 + k * 8;
+            (o + 8 <= b.len()).then(|| format!("sector {} (+{})", u32le(b, o), u32le(b, o + 4)))
+        })
+        .collect();
+    let more = if n > 10 { format!(", and {} more", n - 10) } else { String::new() };
+    meta.push(("Acquisition read errors".into(), format!("{n}: {}{more}", ranges.join(", "))));
 }
 
 fn hex(b: &[u8]) -> String {
@@ -226,6 +361,7 @@ impl E01Image {
                             return Err(bad("volume section has zero chunk geometry"));
                         }
                         geometry = Some((spc * bps, sectors * bps));
+                        volume_meta(&b, &mut meta);
                     }
                     "sectors" => sectors_end = s.start + s.size,
                     "table" => {
@@ -237,6 +373,16 @@ impl E01Image {
                         let b = read_body(&mut f, &s, 4096)?;
                         if b.len() >= 16 {
                             meta.push(("Stored MD5".into(), hex(&b[..16])));
+                        }
+                    }
+                    "error2" => {
+                        let b = read_body(&mut f, &s, 1 << 24)?;
+                        error_meta(&b, &mut meta);
+                    }
+                    "session" => {
+                        let b = read_body(&mut f, &s, 1 << 24)?;
+                        if b.len() >= 4 {
+                            meta.push(("Sessions / tracks".into(), u32le(&b, 0).to_string()));
                         }
                     }
                     "digest" => {
@@ -267,6 +413,9 @@ impl E01Image {
         chunks.truncate(needed);
         meta.insert(0, ("Segments".into(), files.len().to_string()));
         meta.insert(1, ("Chunk size".into(), chunk_size.to_string()));
+        let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let names = if paths.len() <= 3 { paths.iter().map(name).collect::<Vec<_>>().join(", ") } else { format!("{} ... {}", name(&paths[0]), name(&paths[paths.len() - 1])) };
+        meta.insert(2, ("Segment files".into(), names));
         Ok(Self { inner: Mutex::new(Inner { files, cache: None }), chunks, chunk_size, size, meta })
     }
 
@@ -525,5 +674,62 @@ mod tests {
         assert_eq!(n("x.EAZ"), "x.EBA");
         assert_eq!(n("x.EZZ"), "x.FAA");
         assert_eq!(n("x.e01"), "x.e02");
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+    use flate2::write::ZlibEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+
+    #[test]
+    fn a_full_header_gives_every_field_with_readable_dates_and_the_source_device() {
+        let text = "3\nmain\na\tc\tn\te\tt\tav\tov\tm\tu\tp\tdc\nDesc\tC-1\tE-2\tJane\tsome notes\t7.0.5\tWin 11\t1700000000\t2026 10 17 1 2 3\t0\tx9\nsrce\n0\t1\np\tn\tid\tev\ttb\tlo\tpo\tah\tsh\tgu\tpgu\taq\n0\t0\tSN1\tModelX\t1000\t-1\t-1\t\t\t\t\t\n";
+        let mut e = ZlibEncoder::new(Vec::new(), Compression::default());
+        e.write_all(text.as_bytes()).unwrap();
+        let raw = e.finish().unwrap();
+        let mut m = Vec::new();
+        parse_header_text(&raw, &mut m).unwrap();
+        let get = |k: &str| m.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("Description"), Some("Desc"));
+        assert_eq!(get("Notes"), Some("some notes"));
+        assert_eq!(get("Acquisition software"), Some("7.0.5"));
+        assert_eq!(get("Acquired"), Some("2023-11-14 22:13:20 UTC"));
+        assert!(get("System date").unwrap().starts_with("2026-10-17 01:02:03"));
+        assert_eq!(get("Password hash"), None, "0 means no password");
+        assert_eq!(get("Header field \"dc\""), Some("x9"), "unknown fields are kept");
+        assert_eq!(get("Source: Identifier"), Some("SN1"));
+        assert_eq!(get("Source: Model"), Some("ModelX"));
+        assert_eq!(get("Source: Total bytes"), Some("1000"));
+        assert_eq!(get("Source: Logical offset"), None, "-1 is left out");
+    }
+
+    #[test]
+    fn media_and_error_sections_are_described() {
+        let mut v = vec![0u8; 94];
+        v[0] = 1;
+        v[8..12].copy_from_slice(&64u32.to_le_bytes());
+        v[12..16].copy_from_slice(&512u32.to_le_bytes());
+        v[16..24].copy_from_slice(&1000u64.to_le_bytes());
+        v[36] = 2;
+        v[52] = 2;
+        v[64] = 0xAB;
+        let mut m = Vec::new();
+        volume_meta(&v, &mut m);
+        let get = |k: &str| m.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        assert_eq!(get("Media type").as_deref(), Some("Fixed disk"));
+        assert_eq!(get("Media flags").as_deref(), Some("physical device"));
+        assert_eq!(get("Compression level").as_deref(), Some("best"));
+        assert_eq!(get("Sector count").as_deref(), Some("1000"));
+        assert!(get("Set identifier (GUID)").unwrap().starts_with("000000ab"));
+        let mut e = vec![0u8; 528];
+        e[0] = 1;
+        e[520..524].copy_from_slice(&77u32.to_le_bytes());
+        e[524..528].copy_from_slice(&3u32.to_le_bytes());
+        let mut m = Vec::new();
+        error_meta(&e, &mut m);
+        assert_eq!(m[0].1, "1: sector 77 (+3)");
     }
 }

@@ -55,6 +55,8 @@ pub struct EvidenceItem {
     pub tz: String,
     /// (when, reason, who) when the item was removed from the case.
     pub removed: Option<(String, String, String)>,
+    /// Container details read from the image when it was added (or last refreshed), as (name, value).
+    pub info: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +70,8 @@ pub struct VolumeItem {
     pub fs: String,
     pub files: Option<u64>,
     pub ingested: Option<String>,
+    /// MBR type byte ("0x07") or GPT type GUID.
+    pub kind: String,
 }
 
 impl VolumeItem {
@@ -83,7 +87,7 @@ pub fn active(col: &str) -> String {
 }
 
 pub fn evidence(case: &Path) -> Result<Vec<EvidenceItem>> {
-    let rows = run(case, "SELECT id,label,path,format,size_bytes,stored_md5,computed_md5,hash_verified,added_at,tz,removed_at,removed_reason,removed_by FROM evidence ORDER BY id", &[])?;
+    let rows = run(case, "SELECT id,label,path,format,size_bytes,stored_md5,computed_md5,hash_verified,added_at,tz,removed_at,removed_reason,removed_by,info FROM evidence ORDER BY id", &[])?;
     Ok(rows
         .iter()
         .map(|r| EvidenceItem {
@@ -98,12 +102,13 @@ pub fn evidence(case: &Path) -> Result<Vec<EvidenceItem>> {
             added: text(&r[8]),
             tz: text(&r[9]),
             removed: opt_text(&r[10]).map(|at| (at, opt_text(&r[11]).unwrap_or_default(), opt_text(&r[12]).unwrap_or_default())),
+            info: text(&r[13]).lines().filter_map(|l| l.split_once(": ")).map(|(k, v)| (k.to_string(), v.to_string())).collect(),
         })
         .collect())
 }
 
 pub fn volumes(case: &Path) -> Result<Vec<VolumeItem>> {
-    let rows = run(case, "SELECT id,evidence_id,idx,start_lba,sectors,label,fs,file_count,ingested_at FROM volumes WHERE evidence_id NOT IN (SELECT id FROM evidence WHERE removed_at IS NOT NULL) ORDER BY evidence_id,idx", &[])?;
+    let rows = run(case, "SELECT id,evidence_id,idx,start_lba,sectors,label,fs,file_count,ingested_at,kind FROM volumes WHERE evidence_id NOT IN (SELECT id FROM evidence WHERE removed_at IS NOT NULL) ORDER BY evidence_id,idx", &[])?;
     Ok(rows
         .iter()
         .map(|r| VolumeItem {
@@ -116,6 +121,7 @@ pub fn volumes(case: &Path) -> Result<Vec<VolumeItem>> {
             fs: text(&r[6]),
             files: opt_int(&r[7]).map(|v| v as u64),
             ingested: opt_text(&r[8]),
+            kind: text(&r[9]),
         })
         .collect())
 }

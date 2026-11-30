@@ -58,7 +58,29 @@ tools are ready. The tools need the .NET runtime.
  - Open with: opens a copy in Registry Explorer, JumpList
    Explorer, MFT Explorer or ShellBags Explorer.
 
-WHAT IS NEW IN BETA 31 (since beta 30)
+WHAT IS NEW IN BETA 34 (since beta 33)
+- Evidence tab: fixed beta 33, where a tall divider pushed the disk layout and "Find shadow copies" off the bottom
+  of the screen. The whole-disk layout (partitions with their types plus Unallocated lines) is visible again, and
+  the "Image details" panel sits to the right of the image information.
+
+WHAT WAS NEW IN BETA 33 (since beta 32)
+- Evidence tab: the image's partitions are now shown as a whole-disk layout in sector order, like other forensic
+  tools: every partition with its type (Basic data, EFI system, Microsoft reserved, Windows recovery, Linux...),
+  first and last sector and size, plus an "Unallocated" line for each stretch of the disk no partition covers
+  (before the first partition, between partitions, and the end of the disk). Logical partitions in an extended
+  partition are indented under it. Unallocated lines are display-only for now.
+
+WHAT WAS NEW IN BETA 32 (since beta 31)
+- Files > File System: new "File Types" button (next to Filter) and "File Types" tab in the side pane. It counts
+  files by extension (for example .jpg 100, .mpg 11) or by detected signature (what the file's first bytes say;
+  needs Process > Scan). Each row shows count and size; click one to list those files. It follows the selected
+  folder / whole volume and "show deleted".
+- Evidence tab: new "Image details" panel to the right of the image size and hashes. It shows everything stored in
+  the E01: case, evidence number, examiner, description, notes, acquisition software and OS, acquisition and system
+  dates, media type, sector count, compression, GUID, stored MD5/SHA1, acquisition read errors, source-device block,
+  segment files. For images already in a case, press "Re-read from image" to fill it in.
+
+WHAT WAS NEW IN BETA 31 (since beta 30)
 - Colours (dark theme): windows and panels are navy blue, the menu bar, tab bar and ribbon are forest green.
 - Tool Results > "Add to Timeline...": times with no zone now start as the evidence item's time zone instead of
   UTC (shown as a +hh:mm offset you can still change). Daylight saving is pinned to the CSV's first time.
