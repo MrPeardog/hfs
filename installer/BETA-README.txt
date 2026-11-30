@@ -1,4 +1,4 @@
-HFS - Hurst Forensic Suite   BETA 31 (version 0.1.0)
+HFS - Hurst Forensic Suite   BETA 35 (version 0.1.0)
 =====================================================
 (** PLEASE VALIDATE EVERYTHING **)
 Thank you for testing. This is a working beta, not a finished product. It is a
@@ -58,7 +58,17 @@ tools are ready. The tools need the .NET runtime.
  - Open with: opens a copy in Registry Explorer, JumpList
    Explorer, MFT Explorer or ShellBags Explorer.
 
-WHAT IS NEW IN BETA 34 (since beta 33)
+WHAT IS NEW IN BETA 35 (since beta 34)
+- Zone.Identifier ("Mark of the Web"): a new Zone.Identifier column in the file list shows the security zone and where a
+  file was downloaded from (the page and the file's address, when the browser recorded them). The Details pane has the
+  same line. Read in the background when a case is opened and after an image is added or reloaded; the column can be
+  sorted and filtered like the others.
+- Recycle Bin items now appear in the folder they were deleted from, under the name they had, tagged [Recycle Bin] in
+  orange (for example a downloaded zip that was later deleted). The original path comes from the paired $I file; Details
+  shows where it was deleted from and when. Inside $Recycle.Bin the raw $R names are still shown.
+- The window title shows the current beta number.
+
+WHAT WAS NEW IN BETA 34 (since beta 33)
 - Evidence tab: fixed beta 33, where a tall divider pushed the disk layout and "Find shadow copies" off the bottom
   of the screen. The whole-disk layout (partitions with their types plus Unallocated lines) is visible again, and
   the "Image details" panel sits to the right of the image information.

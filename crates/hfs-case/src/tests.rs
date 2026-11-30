@@ -558,8 +558,8 @@ fn a_version_1_case_is_upgraded_on_open() {
     // Opening an upgraded case again does not migrate twice.
     drop(case);
     Case::open(&path).unwrap();
-    // One log line per step (1 -> 2, 2 -> 3, 3 -> 4, 4 -> 5, 5 -> 6, 6 -> 7, 7 -> 8, 8 -> 9, 9 -> 10, 10 -> 11, 11 -> 12, 12 -> 13, 13 -> 14, 14 -> 15, 15 -> 16, 16 -> 17, 17 -> 18 and 18 -> 19), and none when it is opened again.
-    assert_eq!(Case::open(&path).unwrap().recent_log(50).unwrap().iter().filter(|l| l.action == "migrate").count(), 18);
+    // One log line per step (1 -> 2, 2 -> 3, 3 -> 4, 4 -> 5, 5 -> 6, 6 -> 7, 7 -> 8, 8 -> 9, 9 -> 10, 10 -> 11, 11 -> 12, 12 -> 13, 13 -> 14, 14 -> 15, 15 -> 16, 16 -> 17, 17 -> 18, 18 -> 19 and 19 -> 20), and none when it is opened again.
+    assert_eq!(Case::open(&path).unwrap().recent_log(50).unwrap().iter().filter(|l| l.action == "migrate").count(), 19);
 }
 
 #[test]
@@ -630,7 +630,7 @@ fn a_log_from_before_the_chain_is_chained_on_upgrade() {
     let case = Case::open(&path).unwrap();
     let c = case.verify_log().unwrap();
     assert!(c.broken_at.is_none());
-    assert_eq!(c.rows, 18, "create, the old entry and the sixteen migrate lines");
+    assert_eq!(c.rows, 19, "create, the old entry and the seventeen migrate lines");
 }
 
 // ---------------------------------------------------------------- carving

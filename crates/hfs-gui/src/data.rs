@@ -180,10 +180,15 @@ pub struct FileRow {
     /// ClamAV verdict (`Clean`, `Infected`, `Error`, `Skipped`); `None` = never scanned. `av_sig` is the signature name when Infected.
     pub av: Option<String>,
     pub av_sig: Option<String>,
+    /// What the file's Zone.Identifier stream says, e.g. `Internet - https://...`; `None` = the file has none.
+    pub zone: Option<String>,
+    /// The file is an item in the Recycle Bin: where it was deleted from, and when (Unix seconds).
+    pub recycled: Option<(String, Option<i64>)>,
 }
 
 pub(crate) const FILE_COLUMNS: &str = "f.id,f.volume_id,f.record,f.name,f.path,f.is_dir,f.deleted,f.size,f.created,f.modified,f.accessed,f.mft_modified,\
-     h.status,h.sig_type,h.md5,h.sha256,h.entropy,h.known,a.verdict,a.signature";
+     h.status,h.sig_type,h.md5,h.sha256,h.entropy,h.known,a.verdict,a.signature,\
+     (SELECT coalesce(z.zone,'') || char(1) || coalesce(z.host_url,'') || char(1) || coalesce(z.referrer,'') FROM zone_ids z WHERE z.file_id=f.id),     (SELECT o.orig_path || char(1) || coalesce(o.deleted_at,'') FROM recycle_origin o WHERE o.file_id=f.id)";
 const FILE_FROM: &str = "FROM files f LEFT JOIN hashes h ON h.file_id=f.id AND h.stream='' LEFT JOIN av_results a ON a.file_id=f.id AND a.stream=''";
 
 /// A file-list query without its SELECT list or LIMIT, so the same query can be paged, counted or exported.
@@ -229,6 +234,16 @@ pub(crate) fn file_row(r: &[SqlValue]) -> FileRow {
         known: opt_int(&r[17]).map(|v| v != 0),
         av: opt_text(&r[18]),
         av_sig: opt_text(&r[19]),
+        zone: opt_text(&r[20]).map(|z| {
+            let mut p = z.split('\u{1}');
+            let zone = p.next().and_then(|n| n.parse::<i64>().ok());
+            let (host, referrer) = (p.next().filter(|x| !x.is_empty()), p.next().filter(|x| !x.is_empty()));
+            hfs_case::zone::summary(zone, referrer, host)
+        }),
+        recycled: opt_text(&r[21]).map(|z| {
+            let (path, when) = z.split_once('\u{1}').unwrap_or((z.as_str(), ""));
+            (path.to_string(), when.parse().ok())
+        }),
     }
 }
 
@@ -237,25 +252,43 @@ pub(crate) fn file_row(r: &[SqlValue]) -> FileRow {
 pub fn folder_query(volume_id: i64, folder: &str, show_deleted: bool, dirs_only: bool, recursive: bool, files_only: bool) -> ListQuery {
     let mut sql = format!("{FILE_FROM} WHERE f.volume_id=?1");
     let mut params = vec![SqlValue::Integer(volume_id)];
+    // Items in the Recycle Bin also belong to the folder they were deleted from (see `recycle_origin`).
+    let mut from_bin: Option<String> = None;
     if folder.is_empty() {
         // Recursive from the root is the whole volume.
         if !recursive {
-            sql.push_str(" AND instr(f.path,'/')=0");
+            sql.push_str(" AND (instr(f.path,'/')=0");
+            from_bin = Some("orig_dir = ''".to_string());
+        } else {
+            sql.push_str(" AND (1");
         }
     } else {
         let prefix = format!("{folder}/");
         // Everything below the folder sorts between "folder/" and "folder0" ('0' follows '/').
         let upper = format!("{folder}0");
         if recursive {
-            sql.push_str(" AND f.path >= ?2 COLLATE NOCASE AND f.path < ?3 COLLATE NOCASE");
+            sql.push_str(" AND (f.path >= ?2 COLLATE NOCASE AND f.path < ?3 COLLATE NOCASE");
+            from_bin = Some("(orig_dir >= ?2 COLLATE NOCASE AND orig_dir < ?3 COLLATE NOCASE) OR orig_dir = ?5 COLLATE NOCASE".to_string());
             params.push(SqlValue::Text(prefix));
             params.push(SqlValue::Text(upper));
         } else {
-            sql.push_str(" AND f.path >= ?2 COLLATE NOCASE AND f.path < ?3 COLLATE NOCASE AND instr(substr(f.path,?4+1),'/')=0");
+            sql.push_str(" AND (f.path >= ?2 COLLATE NOCASE AND f.path < ?3 COLLATE NOCASE AND instr(substr(f.path,?4+1),'/')=0");
+            from_bin = Some("orig_dir = ?5 COLLATE NOCASE".to_string());
             params.push(SqlValue::Text(prefix.clone()));
             params.push(SqlValue::Text(upper));
             params.push(SqlValue::Integer(prefix.chars().count() as i64));
         }
+        if from_bin.as_deref().is_some_and(|c| c.contains("?5")) {
+            // ?4 is only used by the non-recursive path test; keep the numbering fixed by filling it.
+            if params.len() == 3 {
+                params.push(SqlValue::Integer(0));
+            }
+            params.push(SqlValue::Text(folder.to_string()));
+        }
+    }
+    match from_bin {
+        Some(c) if !dirs_only => sql.push_str(&format!(" OR f.id IN (SELECT file_id FROM recycle_origin WHERE {c}))")),
+        _ => sql.push(')'),
     }
     // The root directory lists itself on NTFS; it is the tree's root, not an item in it.
     sql.push_str(" AND f.record <> f.parent");

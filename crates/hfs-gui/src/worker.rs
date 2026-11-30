@@ -165,6 +165,8 @@ pub enum Job {
     IndexBuild(crate::index_ui::IndexRequest),
     /// Read the metadata inside files (photo EXIF, document properties, ...) of these volumes.
     Metadata(Vec<(i64, usize)>),
+    /// Read the Zone.Identifier streams ("downloaded from") of these volumes.
+    Zone(Vec<(i64, usize)>),
     /// Scan the files of these volumes with ClamAV; infected files are flagged in the file tables.
     AvScan(Vec<(i64, usize)>),
     /// Download the newest ClamAV virus definitions (needs internet).
@@ -323,6 +325,7 @@ impl Job {
             Job::Entropy(r) => format!("Entropy test of {} in evidence {} partition {}", if r.paths.is_empty() { "high-entropy files".to_string() } else { format!("{} selected item(s)", r.paths.len()) }, r.evidence, r.part),
             Job::HashSetCreate(r) => format!("{} hash set \"{}\"", if r.add { "Adding to" } else { "Making" }, r.name),
             Job::Metadata(t) => format!("Reading file metadata of {} volume(s)", t.len()),
+            Job::Zone(t) => format!("Reading Zone.Identifier (downloaded-from) streams of {} volume(s)", t.len()),
             Job::AvScan(t) => format!("Antivirus scan (ClamAV) of {} volume(s)", t.len()),
             Job::AvUpdate => "Updating the antivirus definitions (ClamAV)".to_string(),
             Job::History(t) => format!("Reading internet history of {} volume(s)", t.len()),
@@ -435,6 +438,9 @@ pub fn run_job(job: Job, case_path: PathBuf, ctx: eframe::egui::Context, cancel:
                 .map_err(err),
                 Job::Metadata(targets) => hfs_case::metadata::extract_volumes(&mut case, &targets, &hfs_case::metadata::MetadataOptions::default(), &mut progress)
                     .map(|x| format!("{} file(s) read, {} with metadata, {} item(s)", fmt::thousands(x.files_read as u64), fmt::thousands(x.files_with as u64), fmt::thousands(x.items as u64)))
+                    .map_err(err),
+                Job::Zone(targets) => hfs_case::zone::collect(&mut case, &targets, &mut progress)
+                    .map(|x| format!("{} Zone.Identifier stream(s) read, {} with a zone", fmt::thousands(x.streams_read as u64), fmt::thousands(x.with_zone as u64)))
                     .map_err(err),
                 Job::History(targets) => hfs_case::history::collect(&mut case, &targets, &mut progress)
                     .map(|x| format!("{} history row(s): {}", fmt::thousands(x.rows as u64), if x.by_browser.is_empty() { "no browsers found".to_string() } else { x.by_browser.iter().map(|(b, n)| format!("{b} {n}")).collect::<Vec<_>>().join(", ") }))

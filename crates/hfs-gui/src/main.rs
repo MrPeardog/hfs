@@ -4,7 +4,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 /// The beta label shown next to the version (keep in step with `AppBeta` in installer/hfs.iss).
-const BETA: &str = "beta 31";
+const BETA: &str = "beta 35";
 
 mod app;
 mod artifact_info;

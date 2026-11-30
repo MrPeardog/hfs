@@ -576,3 +576,26 @@ CREATE TABLE IF NOT EXISTS case_notes (
     bytes    INTEGER NOT NULL,
     content  TEXT    NOT NULL
 );
+
+-- @@v20 (everything from this line to the end is also the 19 -> 20 migration)
+-- What the Zone.Identifier stream ("Mark of the Web") of a file says: the security zone it came from
+-- (3 = Internet) and, when the browser recorded them, the page it was downloaded from and the file's URL.
+CREATE TABLE IF NOT EXISTS zone_ids (
+    file_id  INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    zone     INTEGER,
+    referrer TEXT,
+    host_url TEXT,
+    raw      TEXT NOT NULL
+);
+
+-- Where an item in the Recycle Bin was deleted from, read from its $I file. `file_id` is the $R file (the data).
+CREATE TABLE IF NOT EXISTS recycle_origin (
+    file_id    INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+    i_file_id  INTEGER,
+    orig_path  TEXT    NOT NULL,   -- as recorded, e.g. C:\Users\a\Downloads\x.zip
+    orig_dir   TEXT    NOT NULL,   -- folder in this volume's path form, e.g. Users/a/Downloads
+    orig_name  TEXT    NOT NULL,
+    deleted_at INTEGER,            -- Unix seconds (UTC)
+    orig_size  INTEGER
+);
+CREATE INDEX IF NOT EXISTS recycle_origin_dir ON recycle_origin (orig_dir COLLATE NOCASE);

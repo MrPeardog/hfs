@@ -105,6 +105,29 @@ fn start_layout() -> crate::prefs::Layout {
 }
 
 /// A time on the wall clock of the volume's evidence zone (UTC when the volume is unknown).
+/// Is the file list a plain folder (not one inside the Recycle Bin)? Then items that were deleted from that folder
+/// are listed in it, under the name they had.
+fn recycled_in_place(mode: &ListMode, folder: &str) -> bool {
+    matches!(mode, ListMode::Folder) && !folder.to_lowercase().starts_with("$recycle.bin")
+}
+
+/// The name a file is listed under: an item in the Recycle Bin that is listed in the folder it was deleted from
+/// carries the name it had there (marked), not its `$R...` name.
+fn display_name(f: &FileRow, in_place: bool) -> String {
+    match (&f.recycled, in_place) {
+        (Some(_), true) => format!("[Recycle Bin] {}", original_name(f, in_place)),
+        _ => f.name.clone(),
+    }
+}
+
+/// The same name without the `[Recycle Bin]` tag (the list draws the tag in its own colour).
+fn original_name(f: &FileRow, in_place: bool) -> String {
+    match (&f.recycled, in_place) {
+        (Some((from, _)), true) => hfs_case::zone::original_location(from).map(|x| x.1).unwrap_or_else(|| f.name.clone()),
+        _ => f.name.clone(),
+    }
+}
+
 fn when(zones: &HashMap<i64, Zone>, volume: i64, t: Option<i64>) -> String {
     match zones.get(&volume) {
         Some(zone) => t.map(|t| zone.format(t)).unwrap_or_default(),
@@ -116,6 +139,8 @@ const DELETED: Color32 = Color32::from_rgb(210, 90, 90);
 /// Files ClamAV flagged: a brighter, bolder red than the one for deleted files.
 const MALWARE: Color32 = Color32::from_rgb(255, 40, 40);
 const WARN: Color32 = Color32::from_rgb(220, 160, 60);
+/// The `[Recycle Bin]` tag in a file list: bright orange, so these rows stand out.
+const RECYCLED: Color32 = Color32::from_rgb(255, 120, 0);
 const GOOD: Color32 = Color32::from_rgb(90, 180, 110);
 
 /// The major tabs: a name and the tabs (sub-tabs) inside it. A group with one tab shows no second row.
@@ -955,8 +980,24 @@ impl App {
                 self.status = format!("Opened {}", path.display());
                 self.open = Some(open);
                 self.tab = Tab::Evidence;
+                self.queue_zone_scan();
             }
             Err(e) => self.status = format!("{}: {e}", path.display()),
+        }
+    }
+
+    /// Volumes with Zone.Identifier streams that have not been read yet are read once, in the background, when a
+    /// case is opened (cases made before this existed get their "downloaded from" results this way).
+    fn queue_zone_scan(&mut self) {
+        let Some(open) = &self.open else { return };
+        let ints = |sql: &str| -> std::collections::HashSet<i64> {
+            hfs_case::query_values(&open.path, sql, &[]).map(|t| t.rows.iter().filter_map(|r| if let hfs_case::SqlValue::Integer(i) = r[0] { Some(i) } else { None }).collect()).unwrap_or_default()
+        };
+        let with = ints("SELECT DISTINCT f.volume_id FROM streams s JOIN files f ON f.id = s.file_id WHERE s.name = 'Zone.Identifier' UNION SELECT DISTINCT volume_id FROM files WHERE path >= '$Recycle.Bin/' AND path < '$Recycle.Bin0'");
+        let done = ints("SELECT CAST(substr(key, 10) AS INTEGER) FROM meta WHERE key LIKE 'zone_run_%'");
+        let targets: Vec<(i64, usize)> = open.volumes.iter().filter(|v| v.ingested.is_some() && with.contains(&v.id) && !done.contains(&v.id)).map(|v| (v.evidence_id, v.idx)).collect();
+        if !targets.is_empty() && !self.is_busy() {
+            self.start_job(Job::Zone(targets));
         }
     }
 
@@ -1012,6 +1053,8 @@ impl App {
                 Err(e) => format!("{} failed: {e}", job.title),
             };
             let triage_done = result.is_ok() && job.title.starts_with("Triage of");
+            // A new or reloaded listing: read its Zone.Identifier streams and Recycle Bin origins next.
+            let relisted = result.is_ok() && (job.title.starts_with("Adding ") || job.title.starts_with("Reloading evidence"));
             if let Some(open) = self.open.as_mut() {
                 open.refresh();
                 if triage_done {
@@ -1023,6 +1066,9 @@ impl App {
             // A finished triage is looked at in Tool Results, findings first.
             if triage_done {
                 self.tab = Tab::Results;
+            }
+            if relisted {
+                self.queue_zone_scan();
             }
         }
     }
@@ -3267,10 +3313,11 @@ impl Open {
         {
             // The rows to show: the loaded list, filtered and sorted by the column headers (folders stay on top).
             let (list, zones) = (&self.list, &self.zones);
+            let virt = recycled_in_place(&self.mode, &self.folder);
             let text = |r: usize, c: usize| -> String {
                 let f = &list[r];
                 match c {
-                    0 => f.name.clone(),
+                    0 => display_name(f, virt),
                     1 if f.is_dir => String::new(),
                     1 => fmt::thousands(f.size),
                     2 => when(zones, f.volume_id, f.modified),
@@ -3279,13 +3326,14 @@ impl Open {
                     5 => f.status.clone().unwrap_or_default(),
                     6 => f.sig_type.clone().unwrap_or_default(),
                     7 => f.md5.clone().unwrap_or_default(),
+                    8 => f.zone.clone().unwrap_or_default(),
                     _ => f.path.clone(),
                 }
             };
             let key = |r: usize, c: usize| -> Key {
                 let f = &list[r];
                 match c {
-                    0 => Key::text(&f.name),
+                    0 => Key::text(&display_name(f, virt)),
                     1 => Key::num((!f.is_dir).then_some(f.size as f64)),
                     2 => Key::num(f.modified.map(|t| t as f64)),
                     3 => Key::num(f.created.map(|t| t as f64)),
@@ -3293,13 +3341,15 @@ impl Open {
                     5 => Key::text(f.status.as_deref().unwrap_or("")),
                     6 => Key::text(f.sig_type.as_deref().unwrap_or("")),
                     7 => Key::text(f.md5.as_deref().unwrap_or("")),
+                    8 => Key::text(f.zone.as_deref().unwrap_or("")),
                     _ => Key::text(&f.path),
                 }
             };
             let folders_first = |r: usize| u8::from(!list[r].is_dir);
             self.files_table.update(list.len(), &text, &key, Some(&folders_first));
-            self.files_table.status(ui, list.len(), "files", &["Name", "Size", "Modified", "Created", "Accessed", "Signature", "Type", "MD5", "Path"], &text);
+            self.files_table.status(ui, list.len(), "files", &["Name", "Size", "Modified", "Created", "Accessed", "Signature", "Type", "MD5", "Zone.Identifier", "Path"], &text);
         }
+        let virt = recycled_in_place(&self.mode, &self.folder);
         let TableState { view, visible, .. } = &mut self.files_table;
         let list = &self.list;
         let zones = &self.zones;
@@ -3314,12 +3364,13 @@ impl Open {
             Column::initial(80.0).at_least(40.0),
             Column::initial(90.0).at_least(40.0).clip(true),
             Column::initial(250.0).at_least(40.0).clip(true),
+            Column::initial(260.0).at_least(40.0).clip(true),
             Column::remainder().at_least(120.0).clip(true),
         ];
         // The Path column belongs to search results only.
-        view.inactive = if searching { None } else { Some(8) };
+        view.inactive = if searching { None } else { Some(9) };
         let shown_cols = view.shown();
-        view.fixed_titles(&["Name", "Size", "Modified", "Created", "Accessed", "Signature", "Type", "MD5", "Path (search / subfolders)"]);
+        view.fixed_titles(&["Name", "Size", "Modified", "Created", "Accessed", "Signature", "Type", "MD5", "Zone.Identifier (downloaded from)", "Path (search / subfolders)"]);
         let table = TableBuilder::new(ui)
             .striped(true)
             .resizable(true)
@@ -3331,7 +3382,7 @@ impl Open {
                 header.col(|ui| {
                     ui.label(RichText::new("Mark").weak()).on_hover_text("Tick to bookmark a file; untick to remove its bookmark");
                 });
-                view.header_cells(&mut header, &["Name", "Size", "Modified", "Created", "Accessed", "Signature", "Type", "MD5", "Path"]);
+                view.header_cells(&mut header, &["Name", "Size", "Modified", "Created", "Accessed", "Signature", "Type", "MD5", "Zone.Identifier", "Path"]);
             })
             .body(|body| {
                 body.rows(20.0, visible.len(), |mut row| {
@@ -3351,7 +3402,10 @@ impl Open {
                     });
                     let mut cells = crate::columns::Cells::new();
                     cells.col(|ui| {
-                        let l = ui.label(tint(RichText::new(format!("{}{}{}", if infected { "[MALWARE] " } else { "" }, if f.is_dir { "[dir] " } else { "" }, f.name))));
+                        if virt && f.recycled.is_some() {
+                            ui.label(RichText::new("[Recycle Bin]").color(RECYCLED).strong()).on_hover_text("This item is in the Recycle Bin; it was deleted from this folder. The name is the one it had here.");
+                        }
+                        let l = ui.label(tint(RichText::new(format!("{}{}{}", if infected { "[MALWARE] " } else { "" }, if f.is_dir { "[dir] " } else { "" }, original_name(f, virt)))));
                         if infected {
                             l.on_hover_text(format!("ClamAV flagged this file: {}. Exporting or opening it may trigger your antivirus or harm this computer.", f.av_sig.as_deref().unwrap_or("unknown signature")));
                         }
@@ -3386,6 +3440,11 @@ impl Open {
                     cells.col(|ui| {
                         ui.label(RichText::new(f.md5.as_deref().unwrap_or("")).monospace());
                     });
+                    cells.col(|ui| {
+                        if let Some(z) = &f.zone {
+                            ui.label(z.as_str()).on_hover_text("From this file's Zone.Identifier stream (Mark of the Web): the security zone and, when the browser recorded it, where the file was downloaded from");
+                        }
+                    });
                     if searching {
                         cells.col(|ui| {
                             ui.label(&f.path);
@@ -3401,7 +3460,7 @@ impl Open {
                     }
                     resp.context_menu(|ui| {
                         let cells = [
-                            f.name.clone(),
+                            display_name(f, virt),
                             if f.is_dir { String::new() } else { fmt::thousands(f.size) },
                             when(zones, f.volume_id, f.modified),
                             when(zones, f.volume_id, f.created),
@@ -3409,9 +3468,10 @@ impl Open {
                             f.status.clone().unwrap_or_default(),
                             f.sig_type.clone().unwrap_or_default(),
                             f.md5.clone().unwrap_or_default(),
+                            f.zone.clone().unwrap_or_default(),
                             f.path.clone(),
                         ];
-                        if let Some(c) = crate::columns::filter_menu(ui, &["Name", "Size", "Modified", "Created", "Accessed", "Signature", "Type", "MD5", "Path"], &|c| cells[c].clone()) {
+                        if let Some(c) = crate::columns::filter_menu(ui, &["Name", "Size", "Modified", "Created", "Accessed", "Signature", "Type", "MD5", "Zone.Identifier", "Path"], &|c| cells[c].clone()) {
                             filter_req = Some(c);
                         }
                         ui.separator();
@@ -4079,6 +4139,15 @@ impl Open {
                 row(ui, "Accessed", when(&self.zones, f.volume_id, f.accessed));
                 row(ui, "Record changed", when(&self.zones, f.volume_id, f.mft_modified));
                 row(ui, "Times shown in", zone.name().to_string());
+                if let Some(z) = &f.zone {
+                    row(ui, "Zone.Identifier", z.clone());
+                }
+                if let Some((from, at)) = &f.recycled {
+                    row(ui, "Recycle Bin", format!("deleted from {from}"));
+                    if let Some(t) = at {
+                        row(ui, "Deleted (Recycle Bin)", when(&self.zones, f.volume_id, Some(*t)));
+                    }
+                }
                 if let Some(s) = &f.status {
                     row(ui, "Signature", format!("{s}{}", f.sig_type.as_deref().map(|t| format!(" - {t}")).unwrap_or_default()));
                 }
@@ -5248,7 +5317,7 @@ mod tests {
     use super::*;
 
     fn row(id: i64, size: u64, is_dir: bool) -> FileRow {
-        FileRow { id, volume_id: 1, record: id as u64, name: format!("f{id}"), path: format!("f{id}"), is_dir, deleted: false, size, created: None, modified: None, accessed: None, mft_modified: None, status: None, sig_type: None, md5: None, sha256: None, entropy: None, known: None, av: None, av_sig: None }
+        FileRow { id, volume_id: 1, record: id as u64, name: format!("f{id}"), path: format!("f{id}"), is_dir, deleted: false, size, created: None, modified: None, accessed: None, mft_modified: None, status: None, sig_type: None, md5: None, sha256: None, entropy: None, known: None, av: None, av_sig: None, zone: None, recycled: None }
     }
 
     #[test]

@@ -49,6 +49,7 @@ pub mod gps;
 pub mod keywords;
 pub mod mail;
 pub mod metadata;
+pub mod zone;
 pub mod av;
 pub mod ops;
 pub mod vss;
@@ -67,7 +68,7 @@ mod ie;
 /// A SQLite value (null, integer, real, text or blob), used for query parameters and results.
 pub use rusqlite::types::Value as SqlValue;
 
-pub const SCHEMA_VERSION: i32 = 19;
+pub const SCHEMA_VERSION: i32 = 20;
 const SCHEMA: &str = include_str!("schema.sql");
 /// Schema 1 -> 2: a time zone per evidence item, and the raw local times of floating (FAT) entries. A version 1
 /// case read its FAT times as UTC, so its stored times are exactly the raw wall-clock values and the evidence
@@ -482,7 +483,7 @@ impl Case {
         register_functions(&conn)?;
         let case = Case { conn, path: path.to_path_buf() };
         case.set_cache_mb(DEFAULT_CACHE_MB)?;
-        let (m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19) = (migration_to(6), migration_to(7), migration_to(8), migration_to(9), migration_to(10), migration_to(11), migration_to(12), migration_to(13), migration_to(14), migration_to(15), migration_to(16), migration_to(17), migration_to(18), migration_to(19));
+        let (m6, m7, m8, m9, m10, m11, m12, m13, m14, m15, m16, m17, m18, m19, m20) = (migration_to(6), migration_to(7), migration_to(8), migration_to(9), migration_to(10), migration_to(11), migration_to(12), migration_to(13), migration_to(14), migration_to(15), migration_to(16), migration_to(17), migration_to(18), migration_to(19), migration_to(20));
         let steps = [
             (1, MIGRATE_1_TO_2, "a time zone per evidence item"),
             (2, MIGRATE_2_TO_3, "carved files"),
@@ -502,6 +503,7 @@ impl Case {
             (16, m17.as_str(), "antivirus scan results"),
             (17, m18.as_str(), "imported timeline CSVs and saved timeline filters"),
             (18, m19.as_str(), "case notes"),
+            (19, m20.as_str(), "Zone.Identifier (downloaded-from) results"),
         ];
         let mut done = Vec::new();
         for (from, sql, what) in steps {
@@ -827,6 +829,8 @@ impl Case {
             rows.collect::<rusqlite::Result<_>>()?
         };
         tx.execute("DELETE FROM files WHERE volume_id = ?", [volume_id])?;
+        // The downloaded-from and Recycle Bin results hung off the old rows: they are read again for the new listing.
+        tx.execute("DELETE FROM meta WHERE key = ?", [format!("zone_run_{volume_id}")])?;
         // Floating (FAT) times are read as wall-clock times of the evidence's zone.
         let zone = Zone::parse(
             &tx.query_row("SELECT e.tz FROM volumes v JOIN evidence e ON e.id = v.evidence_id WHERE v.id = ?", [volume_id], |r| r.get::<_, String>(0))
