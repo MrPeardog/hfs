@@ -445,6 +445,8 @@ impl TimelineUi {
                 self.filter.imports_off.clear();
                 self.filter.groups[13] = true;
             }
+            // A bare moment (a time cell in a tool result): leave the chosen sources alone, just move to the time.
+            "around" => {}
             _ => {
                 self.filter.events = true;
                 self.filter.groups[8] = true;
@@ -2010,6 +2012,17 @@ mod tests {
         // A web artifact opens its own category.
         tl.focus_time(10_000, "artifact", "Web activity", "Web history", "u");
         assert!(tl.filter.groups[9]);
+    }
+
+    #[test]
+    fn a_bare_moment_moves_the_window_but_leaves_the_sources_alone() {
+        let mut tl = TimelineUi::new();
+        tl.filter.groups = [false; tl_data::NG];
+        tl.filter.groups[3] = true;
+        tl.focus_time(50_000, "around", "Tool result", "PECmd - LastRun", "CMD.EXE");
+        assert!(tl.filter.groups[3] && tl.filter.groups.iter().filter(|g| **g).count() == 1);
+        assert_eq!((tl.filter.from, tl.filter.to), (Some(46_400), Some(53_600)));
+        assert_eq!(tl.pending_focus, Some((50_000, "CMD.EXE".to_string())));
     }
 
     #[test]

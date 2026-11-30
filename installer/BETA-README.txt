@@ -1,4 +1,4 @@
-HFS - Hurst Forensic Suite   BETA 29 (version 0.1.0)
+HFS - Hurst Forensic Suite   BETA 31 (version 0.1.0)
 =====================================================
 (** PLEASE VALIDATE EVERYTHING **)
 Thank you for testing. This is a working beta, not a finished product. It is a
@@ -58,7 +58,23 @@ tools are ready. The tools need the .NET runtime.
  - Open with: opens a copy in Registry Explorer, JumpList
    Explorer, MFT Explorer or ShellBags Explorer.
 
-WHAT IS NEW IN BETA 29 (since beta 28)
+WHAT IS NEW IN BETA 31 (since beta 30)
+- Colours (dark theme): windows and panels are navy blue, the menu bar, tab bar and ribbon are forest green.
+- Tool Results > "Add to Timeline...": times with no zone now start as the evidence item's time zone instead of
+  UTC (shown as a +hh:mm offset you can still change). Daylight saving is pinned to the CSV's first time.
+- Case Notes: a pasted picture (or a save) now shows in the Audit log straight away instead of only after the
+  case is refreshed.
+
+WHAT WAS NEW IN BETA 30 (since beta 29)
+- Results > Tool Results: right-click a row and every cell that is a time (Prefetch LastRun, PreviousRun0...)
+  gets "Show ... in Timeline (1 hour either side)". It opens the Timeline on that moment, keeping the
+  sources you have chosen, so you can see what else happened around it. Times in HFS's own sheets are read
+  in the evidence item's time zone; a time with no zone from another tool is read as UTC.
+- Case Notes: paste a screenshot from the clipboard (Ctrl+V, or the "Paste picture" button). The picture is
+  saved as a PNG in a folder next to the case (<case>.notes-images), hashed (SHA-256) and logged, and a line
+  naming it goes into the notes at the cursor. Thumbnails show under the text. Copy that folder with the case.
+
+WHAT WAS NEW IN BETA 29 (since beta 28)
 - Gallery: the "Carved pictures" tick box is now a button, "Add carved pictures (N)", showing how many
   carved pictures the case has (greyed out with a hint when there are none: run Process > Carve first).
   Click it to add them to the Gallery, click again ("... - remove") to take them out.

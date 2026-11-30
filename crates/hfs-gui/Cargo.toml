@@ -12,6 +12,7 @@ path = "src/main.rs"
 eframe = "0.37"
 egui_extras = { version = "0.37", features = ["image"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp"] }
+arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 rfd = "0.17"
 hfs-case = { path = "../hfs-case" }
 serde_json = "1"

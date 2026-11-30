@@ -11,6 +11,7 @@ use eframe::egui::{self, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
 
 use crate::columns::{Key, TableState};
+use hfs_fs::time::Zone;
 
 const WARN: Color32 = Color32::from_rgb(220, 160, 60);
 const GOOD: Color32 = Color32::from_rgb(70, 160, 90);
@@ -208,6 +209,47 @@ pub fn guess_name_column(csv: &Csv, time_col: usize) -> usize {
     (0..csv.headers.len()).find(|&c| c != time_col).unwrap_or(0)
 }
 
+/// The zone a run's zone-less times are in: HFS Triage writes them in its evidence item's zone (the run's command names
+/// the evidence); any other tool is read as UTC.
+fn zone_of_run(run: &Run, zones: &[(i64, String)]) -> Zone {
+    if run.tool != "HFS Triage" {
+        return Zone::utc();
+    }
+    let id = run.command.split_whitespace().skip_while(|w| *w != "evidence").nth(1).and_then(|w| w.parse::<i64>().ok());
+    id.and_then(|id| zones.iter().find(|z| z.0 == id)).and_then(|z| Zone::parse(&z.1).ok()).unwrap_or_else(Zone::utc)
+}
+
+/// The zone the "Add to Timeline" form starts with: the evidence's zone, as the fixed offset (`+hh:mm`) it had at the
+/// CSV's first readable time (the import takes one offset, so a zone with daylight saving is pinned to that moment).
+/// A run of HFS Triage uses the evidence it names; any other run uses the case's evidence zone when every evidence
+/// item has the same one. Falls back to `UTC`.
+fn default_import_zone(run: &Run, zones: &[(i64, String)], csv: &Csv, time_col: usize) -> String {
+    let zone = if run.tool == "HFS Triage" {
+        zone_of_run(run, zones)
+    } else {
+        match zones.first() {
+            Some(first) if zones.iter().all(|z| z.1 == first.1) => Zone::parse(&first.1).unwrap_or_else(|_| Zone::utc()),
+            _ => Zone::utc(),
+        }
+    };
+    let wall = (0..csv.rows).find_map(|r| hfs_case::timeline_extra::parse_time_text(csv.cell(r, time_col).trim(), 0));
+    let Some(wall) = wall else { return "UTC".to_string() };
+    let off = wall - zone.wall_to_unix(wall);
+    if off == 0 {
+        return "UTC".to_string();
+    }
+    let (sign, a) = if off < 0 { ('-', -off) } else { ('+', off) };
+    format!("{sign}{:02}:{:02}", a / 3600, a % 3600 / 60)
+}
+
+/// A time cell as an instant: a time that carries its own zone (Z, +hh:mm, epoch) is taken as written; a zone-less one is
+/// a wall-clock time in `zone`.
+fn time_cell_instant(text: &str, zone: &Zone) -> Option<i64> {
+    let as_utc = hfs_case::timeline_extra::parse_time_text(text, 0)?;
+    let zoneless = hfs_case::timeline_extra::parse_time_text(text, 3_600) != Some(as_utc);
+    Some(if zoneless { zone.wall_to_unix(as_utc) } else { as_utc })
+}
+
 /// The CSV's rows as timeline rows: the time from `time_col` (zone-less times read at `offset` seconds east of UTC), the
 /// name from `name_col`, and every other filled column as `Column: value` in the detail. Returns the rows and how many CSV
 /// rows had no readable time.
@@ -371,6 +413,10 @@ pub struct ResultsUi {
     pub goto: Option<FindingGoto>,
     /// Set by "Show file in evidence" on any row: the path (in evidence form) to find in the File System tab.
     pub file_goto: Option<String>,
+    /// Set by "Show in Timeline" on a time cell: time, kind, group, source, name. The app opens the Timeline and clears it.
+    pub timeline_request: Option<(i64, String, String, String, String)>,
+    /// Each evidence item's time zone name (id, IANA name), set by the app: HFS's own sheets show times in that zone.
+    pub evidence_zones: Vec<(i64, String)>,
     /// Rows of the file being shown that carry a bookmark, and whether that must be read from the case again.
     marked: std::collections::HashSet<i64>,
     marks_stale: bool,
@@ -403,7 +449,7 @@ struct ImportForm {
 
 impl ResultsUi {
     pub fn new() -> Self {
-        Self { ff: FindingFilter::default(), fcounts: [0; 3], goto: None, file_goto: None, marked: Default::default(), marks_stale: false, scanned: false, runs: Vec::new(), sel: None, csv: None, loading: None, table: TableState::new(0, None), row: None, note: String::new(), check: None, auto: false, want_findings: false, import: None, imported: false }
+        Self { ff: FindingFilter::default(), fcounts: [0; 3], goto: None, file_goto: None, marked: Default::default(), marks_stale: false, scanned: false, runs: Vec::new(), sel: None, csv: None, loading: None, table: TableState::new(0, None), row: None, note: String::new(), check: None, auto: false, want_findings: false, import: None, imported: false, timeline_request: None, evidence_zones: Vec::new() }
     }
 
     /// Look at the work folder again (after a tool ran).
@@ -443,6 +489,7 @@ impl ResultsUi {
         let mut bm_req: Option<(usize, String)> = None;
         let mut goto_row: Option<usize> = None;
         let mut file_req: Option<String> = None;
+        let mut timeline_req: Option<(i64, String, String, String, String)> = None;
         if !self.scanned {
             self.runs = read_runs(case);
             self.scanned = true;
@@ -631,7 +678,7 @@ impl ResultsUi {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Add to Timeline...").on_hover_text("Turn this CSV into Timeline rows: pick the column that holds the time").clicked() {
                     let tc = guess_time_column(csv).unwrap_or(0);
-                    self.import = Some(ImportForm { time_col: tc, name_col: guess_name_column(csv, tc), zone: "UTC".to_string(), name: format!("{} {}", run.tool, out.name.trim_end_matches(".csv").trim_end_matches(".CSV")) });
+                    self.import = Some(ImportForm { time_col: tc, name_col: guess_name_column(csv, tc), zone: default_import_zone(&run, &self.evidence_zones, csv, tc), name: format!("{} {}", run.tool, out.name.trim_end_matches(".csv").trim_end_matches(".CSV")) });
                 }
                 if self.import.is_some() && ui.small_button("Cancel").clicked() {
                     self.import = None;
@@ -656,7 +703,7 @@ impl ResultsUi {
                     ui.horizontal(|ui| {
                         ui.label("Times with no zone are");
                         ui.add(egui::TextEdit::singleline(&mut form.zone).desired_width(70.0).hint_text("UTC or +hh:mm"));
-                        ui.label("(a time that says Z or +hh:mm keeps its own)");
+                        ui.label("(starts as the evidence's zone; a time that says Z or +hh:mm keeps its own)");
                     });
                     ui.horizontal(|ui| {
                         ui.label("Name in the Timeline");
@@ -754,6 +801,7 @@ impl ResultsUi {
             let mut goto_pos: Option<usize> = None;
             let selected = self.row;
             let marked = &self.marked;
+            let evidence_zones = &self.evidence_zones;
             egui::ScrollArea::horizontal().show(ui, |ui| {
                 let table = TableBuilder::new(ui).striped(true).resizable(true).sense(egui::Sense::click()).column(Column::exact(28.0));
                 let specs: Vec<Column> = headers.iter().map(|_| Column::initial(140.0).at_least(40.0).clip(true)).collect();
@@ -809,6 +857,22 @@ impl ResultsUi {
                                 if shown == 0 && !crate::artifact_info::menu(ui, &run.tool) {
                                     crate::artifact_info::menu(ui, &out.name);
                                 }
+                                // Any cell that reads as a time (prefetch LastRun, PreviousRun0..) can open the Timeline on that moment.
+                                // HFS's own sheets show times in the evidence item's zone; other tools' zone-less times are read as UTC.
+                                let zone = zone_of_run(&run, evidence_zones);
+                                let name_col = guess_name_column(csv, usize::MAX);
+                                for c in 0..headers.len() {
+                                    let v = csv.cell(pos, c).trim();
+                                    if v.is_empty() || v.bytes().all(|b| b.is_ascii_digit()) {
+                                        continue;
+                                    }
+                                    let Some(t) = time_cell_instant(v, &zone) else { continue };
+                                    if ui.button(format!("Show {} ({}) in Timeline (1 hour either side)", headers[c], v)).on_hover_text(format!("Open the Timeline on this moment so you can see what else happened around it. A time with no zone is read as {}.", zone.name())).clicked() {
+                                        let name = csv.cell(pos, name_col).trim();
+                                        timeline_req = Some((t, "around".to_string(), "Tool result".to_string(), format!("{} - {}", run.tool, headers[c]), if name.is_empty() { format!("row {}", pos + 1) } else { name.to_string() }));
+                                        ui.close();
+                                    }
+                                }
                                 // Any cell that names a file can be shown in the File System tab.
                                 for (p, shown) in row_file_paths(csv, pos) {
                                     let label: String = if shown.chars().count() > 70 { format!("...{}", shown.chars().skip(shown.chars().count() - 67).collect::<String>()) } else { shown };
@@ -843,6 +907,9 @@ impl ResultsUi {
         }
         if file_req.is_some() {
             self.file_goto = file_req;
+        }
+        if timeline_req.is_some() {
+            self.timeline_request = timeline_req;
         }
         let mut changed = std::mem::take(&mut self.imported);
         if let (Some((row, flag)), Some((r, o)), Some(csv)) = (bm_req, self.sel, &self.csv) {
@@ -1005,6 +1072,20 @@ High,Events: PowerShell
     fn empty_input_is_an_empty_table() {
         let c = parse_csv(b"", 10);
         assert_eq!((c.rows, c.headers.len()), (0, 0));
+    }
+
+    #[test]
+    fn a_time_cell_is_read_in_the_evidence_zone_unless_it_carries_its_own() {
+        let ny = Zone::parse("America/New_York").unwrap();
+        // 2019-11-12 15:20:16 in New York (EST, UTC-5) is 20:20:16 UTC, as the prefetch detail in the owner's case says.
+        let utc = time_cell_instant("2019-11-12 20:20:16", &Zone::utc()).unwrap();
+        assert_eq!(time_cell_instant("2019-11-12 15:20:16", &ny), Some(utc));
+        assert_eq!(time_cell_instant("2019-11-12 20:20:16Z", &ny), Some(utc));
+        assert_eq!(time_cell_instant("2019-11-12 20:20:16", &Zone::utc()), Some(utc));
+        let run = |tool: &str| Run { folder: PathBuf::new(), tool: tool.into(), version: String::new(), when: String::new(), command: "triage evidence 2 partition 3".into(), exit_code: Some(0), inputs: 0, outputs: Vec::new() };
+        let zones = vec![(1, "UTC".to_string()), (2, "America/New_York".to_string())];
+        assert_eq!(zone_of_run(&run("HFS Triage"), &zones).name(), "America/New_York");
+        assert_eq!(zone_of_run(&run("PECmd"), &zones).name(), "UTC");
     }
 
     #[test]

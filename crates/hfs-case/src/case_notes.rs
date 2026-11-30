@@ -62,6 +62,31 @@ impl Case {
         self.path().with_extension("notes.txt")
     }
 
+    /// Where pasted pictures live: a folder next to the case file, `<case name>.notes-images`.
+    pub fn notes_images_dir(&self) -> PathBuf {
+        self.path().with_extension("notes-images")
+    }
+
+    /// Keep a picture (PNG bytes, e.g. a screenshot pasted from the clipboard) with the notes: write it to the pictures
+    /// folder under a name made from the time and its hash, log it, and return the line to put in the notes. The line
+    /// carries the picture's SHA-256, so the notes' own hash vouches for the picture too.
+    pub fn notes_add_image(&self, png: &[u8]) -> Result<String> {
+        let hash = sha256_hex(png);
+        let at = now_utc();
+        let stamp: String = at.chars().filter(char::is_ascii_digit).collect();
+        let name = format!("shot-{stamp}-{}.png", &hash[..8]);
+        let dir = self.notes_images_dir();
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(&name);
+        if !path.exists() {
+            let mut f = std::fs::File::create(&path)?;
+            f.write_all(png)?;
+            f.sync_all()?;
+        }
+        self.log("notes-picture", &format!("picture added to the case notes: {name}, {} bytes, SHA-256 {hash}", png.len()))?;
+        Ok(format!("[Picture: {name} | pasted {at} UTC | SHA-256 {hash}]"))
+    }
+
     /// The newest saved version (the hash of record), if any.
     pub fn notes_latest(&self) -> Result<Option<NotesVersion>> {
         Ok(self
@@ -160,6 +185,20 @@ mod tests {
         let path = dir.join("n.hfscase");
         let case = Case::create(&path, "Notes", "Pat").unwrap();
         (case, path)
+    }
+
+    #[test]
+    fn a_pasted_picture_is_kept_hashed_and_logged() {
+        let (case, _path) = new_case();
+        let png = b"\x89PNG not really a picture, bytes are bytes";
+        let line = case.notes_add_image(png).unwrap();
+        let hash = sha256_hex(png);
+        assert!(line.starts_with("[Picture: shot-") && line.contains(&hash) && line.ends_with(']'), "{line}");
+        let name = line.trim_start_matches("[Picture: ").split(" | ").next().unwrap().to_string();
+        let file = case.notes_images_dir().join(&name);
+        assert_eq!(std::fs::read(&file).unwrap(), png);
+        assert!(case.notes_images_dir().ends_with("n.notes-images"));
+        assert!(case.recent_log(10).unwrap().iter().any(|l| l.action == "notes-picture" && l.detail.contains(&hash)));
     }
 
     #[test]

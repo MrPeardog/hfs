@@ -157,10 +157,36 @@ pub fn save_look(l: Look) {
     }
 }
 
+/// Navy blue for windows and panels, deeper navy for text boxes and plots, a lighter navy for striped rows.
+pub const NAVY: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(0x0F, 0x23, 0x4F);
+pub const NAVY_DEEP: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(0x08, 0x16, 0x35);
+pub const NAVY_FAINT: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(0x15, 0x2D, 0x62);
+/// Forest green for the toolbars (menu bar, tab bar and ribbon).
+pub const FOREST: eframe::egui::Color32 = eframe::egui::Color32::from_rgb(0x1F, 0x5E, 0x34);
+
+/// The frame of a toolbar panel: the usual top-panel frame in forest green (dark theme only).
+pub fn toolbar_frame(ui: &eframe::egui::Ui) -> eframe::egui::Frame {
+    let f = eframe::egui::Frame::side_top_panel(ui.style());
+    if ui.visuals().dark_mode {
+        f.fill(FOREST)
+    } else {
+        f
+    }
+}
+
 /// Put the look on the window.
 pub fn apply_look(ctx: &eframe::egui::Context, l: Look) {
     // The chosen theme wins over the system's light/dark setting, which egui would otherwise follow.
     ctx.set_theme(if l.dark { eframe::egui::ThemePreference::Dark } else { eframe::egui::ThemePreference::Light });
+    // Dark theme: navy windows and panels (the light theme keeps egui's own colours).
+    ctx.style_mut_of(eframe::egui::Theme::Dark, |st| {
+        let v = &mut st.visuals;
+        v.panel_fill = NAVY;
+        v.window_fill = NAVY;
+        v.extreme_bg_color = NAVY_DEEP;
+        v.faint_bg_color = NAVY_FAINT;
+        v.window_stroke = eframe::egui::Stroke::new(1.0, FOREST);
+    });
     ctx.set_zoom_factor(l.zoom);
     // Solid scroll bars take their own strip; the default floating ones are drawn over the last row of a table.
     ctx.all_styles_mut(|st| st.spacing.scroll = eframe::egui::style::ScrollStyle::solid());

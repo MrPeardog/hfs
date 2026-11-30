@@ -1699,6 +1699,7 @@ dependencies = [
 name = "hfs-gui"
 version = "0.1.0"
 dependencies = [
+ "arboard",
  "eframe",
  "egui_extras",
  "hfs-analyze",

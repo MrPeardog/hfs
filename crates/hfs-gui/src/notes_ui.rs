@@ -30,6 +30,25 @@ pub struct NotesPanel {
     error: String,
     /// Always on top of other windows (the default).
     on_top: bool,
+    /// Thumbnails of the pictures the notes mention, by file name (None: the file could not be read).
+    thumbs: std::collections::HashMap<String, Option<egui::TextureHandle>>,
+    /// Set when the notes wrote to the audit log (paste, save); the app takes it and reloads its log view.
+    log_dirty: bool,
+}
+
+const TEXT_ID: &str = "hfs_case_notes_text";
+
+/// The picture file names the notes mention, in order (`[Picture: <name> | ...]`).
+fn picture_names(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in text.split("[Picture: ").skip(1) {
+        if let Some(name) = part.split(" | ").next() {
+            if !name.is_empty() && !name.contains(['/', '\\', ']']) && !out.iter().any(|n| n == name) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
 }
 
 impl NotesPanel {
@@ -64,6 +83,11 @@ impl NotesPanel {
     }
 
     /// Save (when changed), read the file back, check it against the hash of record, log it, and close the window.
+    /// True once if the notes have written to the audit log since the last call.
+    pub fn take_log_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.log_dirty)
+    }
+
     pub fn close(&mut self) {
         if !self.open {
             return;
@@ -80,10 +104,48 @@ impl NotesPanel {
         self.saved = self.text.clone();
     }
 
+    /// Paste the picture on the clipboard (a screenshot): keep it with the case and put its line in the notes at the cursor.
+    /// Returns false when the clipboard holds no picture (a text paste is left to the text box).
+    fn paste_picture(&mut self, ctx: &egui::Context) -> bool {
+        let Some(case) = self.case.clone() else { return false };
+        let Ok(mut cb) = arboard::Clipboard::new() else { return false };
+        let Ok(img) = cb.get_image() else { return false };
+        let Some(buf) = image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned()) else {
+            self.error = "the clipboard picture could not be read".into();
+            return true;
+        };
+        let mut png = Vec::new();
+        if let Err(e) = buf.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png) {
+            self.error = format!("could not encode the picture: {e}");
+            return true;
+        }
+        match hfs_case::Case::open(&case).and_then(|c| c.notes_add_image(&png)) {
+            Ok(line) => {
+                self.log_dirty = true;
+                let id = egui::Id::new(TEXT_ID);
+                let mut state = egui::TextEdit::load_state(ctx, id);
+                let at_char = state.as_ref().and_then(|s| s.cursor.char_range()).map_or_else(|| self.text.chars().count(), |r| r.primary.index.0.min(self.text.chars().count()));
+                let at = self.text.char_indices().nth(at_char).map_or(self.text.len(), |x| x.0);
+                let lead = if at > 0 && !self.text[..at].ends_with('\n') { "\n" } else { "" };
+                let insert = format!("{lead}{line}\n");
+                self.text.insert_str(at, &insert);
+                if let Some(mut s) = state.take() {
+                    s.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at_char + insert.chars().count()))));
+                    s.store(ctx, id);
+                }
+                self.last_edit = Some(Instant::now());
+                self.error.clear();
+            }
+            Err(e) => self.error = format!("could not keep the picture: {e}"),
+        }
+        true
+    }
+
     fn save(&mut self) {
         let Some(case) = self.case.clone() else { return };
         match hfs_case::Case::open(&case).and_then(|c| c.notes_save(&self.text)) {
             Ok(hash) => {
+                self.log_dirty = true;
                 self.saved = self.text.clone();
                 self.error.clear();
                 self.recorded = None;
@@ -128,6 +190,9 @@ impl NotesPanel {
                     if ui.button("Save now").clicked() {
                         self.save();
                     }
+                    if ui.button("Paste picture").on_hover_text("Paste a screenshot from the clipboard (Ctrl+V does the same). The picture is kept in a folder next to the case, hashed and logged, and a line naming it goes into the notes.").clicked() {
+                        self.paste_picture(&ectx);
+                    }
                     if ui.button("Close").clicked() {
                         want_close = true;
                     }
@@ -157,9 +222,41 @@ impl NotesPanel {
                     ui.label(RichText::new(format!("{} characters", self.text.chars().count())).weak().small());
                 });
             });
+            // Ctrl+V with a picture on the clipboard (a text paste is not touched: there is no picture to take).
+            if ectx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::V)) {
+                self.paste_picture(&ectx);
+            }
+            let names = picture_names(&self.text);
+            if !names.is_empty() {
+                let dir = self.case.as_ref().map(|c| c.with_extension("notes-images"));
+                egui::Panel::bottom("notes_pictures").show(root, |ui| {
+                    ui.label(RichText::new(format!("{} picture(s) in these notes", names.len())).weak().small());
+                    egui::ScrollArea::horizontal().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for n in &names {
+                                let tex = self.thumbs.entry(n.clone()).or_insert_with(|| {
+                                    let img = image::open(dir.as_ref()?.join(n)).ok()?.thumbnail(320, 200).to_rgba8();
+                                    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+                                    Some(ectx.load_texture(format!("notes-{n}"), ci, Default::default()))
+                                });
+                                match tex {
+                                    Some(t) => {
+                                        let h = 90.0;
+                                        let w = h * t.size_vec2().x / t.size_vec2().y.max(1.0);
+                                        ui.add(egui::Image::new((t.id(), egui::vec2(w, h)))).on_hover_text(n.as_str());
+                                    }
+                                    None => {
+                                        ui.label(RichText::new(format!("{n}: file not found")).color(WARN).small());
+                                    }
+                                }
+                            }
+                        });
+                    });
+                });
+            }
             egui::CentralPanel::default().show(root, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-                    let r = ui.add_sized(ui.available_size(), egui::TextEdit::multiline(&mut self.text).hint_text("Type case notes here. They are saved with the case and hashed.").lock_focus(true));
+                    let r = ui.add_sized(ui.available_size(), egui::TextEdit::multiline(&mut self.text).id(egui::Id::new(TEXT_ID)).hint_text("Type case notes here. They are saved with the case and hashed.").lock_focus(true));
                     if r.changed() {
                         self.last_edit = Some(Instant::now());
                     }
@@ -176,5 +273,16 @@ impl NotesPanel {
         if want_close {
             self.close();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::picture_names;
+
+    #[test]
+    fn the_notes_name_their_pictures_once_each_and_never_a_path() {
+        let t = "a\n[Picture: shot-1.png | pasted 2026-11-28 10:00:00 UTC | SHA-256 aa]\nb\n[Picture: shot-2.png | pasted x | SHA-256 bb]\n[Picture: shot-1.png | pasted y | SHA-256 aa]\n[Picture: ..\\evil.png | z]";
+        assert_eq!(picture_names(t), ["shot-1.png", "shot-2.png"]);
     }
 }

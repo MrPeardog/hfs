@@ -163,7 +163,7 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     };
     if cmd == "--version" || cmd == "version" {
-        println!("hfs {} (beta 29)", env!("CARGO_PKG_VERSION"));
+        println!("hfs {} (beta 31)", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     if cmd == "meta" {

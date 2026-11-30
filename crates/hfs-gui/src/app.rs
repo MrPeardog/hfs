@@ -1828,7 +1828,8 @@ impl eframe::App for App {
         self.poll();
         crate::artifact_info::show(ctx);
 
-        egui::Panel::top("menu").show(ui, |ui| self.menu(ui));
+        let bar = crate::prefs::toolbar_frame(ui);
+        egui::Panel::top("menu").frame(bar).show(ui, |ui| self.menu(ui));
         if let Some(act) = self.pending_ribbon.take() {
             self.ribbon_act(act);
         }
@@ -1875,6 +1876,13 @@ impl eframe::App for App {
         {
             let case = self.open.as_ref().map(|o| o.path.clone());
             self.notes.window(ctx, case.as_deref());
+            if self.notes.take_log_dirty() {
+                if let Some(open) = self.open.as_mut() {
+                    if let Ok(rows) = data::log(&open.path, 25) {
+                        open.log = rows;
+                    }
+                }
+            }
         }
         let env = self.open.as_ref().map(|o| o.script_env());
         let busy_job = self.job.is_some();
@@ -1896,7 +1904,7 @@ impl eframe::App for App {
             return;
         };
 
-        egui::Panel::top("tabs").show(ui, |ui| {
+        egui::Panel::top("tabs").frame(crate::prefs::toolbar_frame(ui)).show(ui, |ui| {
             self.last_tab[tab_group(self.tab)] = self.tab;
             let group = tab_group(self.tab);
             ui.horizontal(|ui| {
@@ -2068,8 +2076,14 @@ impl eframe::App for App {
                 }
             }
             Tab::Results => {
+                open.results.evidence_zones = open.evidence.iter().map(|e| (e.id, e.tz.clone())).collect();
                 if open.results.show(ui, &open.path) {
                     open.refresh();
+                }
+                // "Show in Timeline" on a time cell of a tool-result row.
+                if let Some((t, kind, category, source, name)) = open.results.timeline_request.take() {
+                    open.tl.focus_time(t, &kind, &category, &source, &name);
+                    switch_to = Some(Tab::Timeline);
                 }
                 // "Show file in evidence" on any tool-result row that names a file.
                 if let Some(p) = open.results.file_goto.take() {
